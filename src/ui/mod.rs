@@ -210,6 +210,9 @@ pub struct AppView {
     pub(super) package_source: Entity<TextInput>,
     pub(super) package_query: String,
     pub(super) package_installing: bool,
+    /// pi could not be found when the pop-up opened: the pop-up says so
+    /// and Install stays disabled until pi turns up.
+    pub(super) package_pi_missing: bool,
     pub(super) package_error: Option<String>,
     _package_source: Subscription,
     /// The sidebar's transient notice pill, if one is showing.
@@ -478,6 +481,7 @@ impl AppView {
             package_source,
             package_query: String::new(),
             package_installing: false,
+            package_pi_missing: false,
             package_error: None,
             _package_source: package_source_subscription,
             project_menu: None,
@@ -1224,6 +1228,7 @@ impl AppView {
             || self.project_menu.is_some()
             || self.session_menu.is_some()
             || self.grouping_menu_open
+            || self.package_popover_open
             || self.project_picker_open
             || self.review.scope_menu_open
             || self.review.options_menu_open

@@ -48,6 +48,7 @@ impl AppView {
 
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_open = false;
+        self.package_popover_open = false;
         self.state.close_picker();
         self.dialog = None;
         // A fresh session list: whatever the last open cached is gone.

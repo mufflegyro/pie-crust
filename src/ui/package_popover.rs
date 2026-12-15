@@ -27,6 +27,7 @@ impl AppView {
         self.grouping_submenu_open = false;
         self.package_popover_open = !self.package_popover_open;
         if self.package_popover_open {
+            self.package_pi_missing = discovery::find_pi().is_none();
             let handle = self.package_source.read(cx).focus_handle(cx);
             window.focus(&handle);
         }
@@ -69,6 +70,7 @@ impl AppView {
             }
         };
         let Some(executable) = discovery::find_pi() else {
+            self.package_pi_missing = true;
             self.package_error = Some("pi was not found on this Mac.".to_string());
             cx.notify();
             return;
@@ -114,7 +116,8 @@ impl AppView {
     ) -> gpui::AnyElement {
         let spec = packages::normalize(self.package_kind, &self.package_query);
         let installing = self.package_installing;
-        let can_install = spec.is_ok() && !installing;
+        let pi_missing = self.package_pi_missing;
+        let can_install = spec.is_ok() && !installing && !pi_missing;
 
         let kind_chip = |kind: SourceKind, label: &'static str, selected: bool| {
             div()
@@ -139,7 +142,12 @@ impl AppView {
                 .child(label)
         };
 
-        let status: Div = if let Some(error) = &self.package_error {
+        let status: Div = if pi_missing {
+            div()
+                .text_size(px(11.))
+                .text_color(theme.error)
+                .child("pi was not found on this Mac.")
+        } else if let Some(error) = &self.package_error {
             div()
                 .text_size(px(11.))
                 .text_color(theme.error)

@@ -67,6 +67,7 @@ impl AppView {
         // One layer at a time: opening this closes the others.
         self.palette_open = false;
         self.menu_open = false;
+        self.package_popover_open = false;
         self.dialog = None;
         self.state.close_picker();
         self.settings_open = true;

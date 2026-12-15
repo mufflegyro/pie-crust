@@ -74,16 +74,19 @@ fn normalize_github_repo(text: &str) -> Result<String, String> {
                 .to_string());
         }
     };
+    // `owner/repo.git` names the same repo; strip before the check so a
+    // bare `.git` leaves an empty name and is rejected, not sent on.
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
     let valid = |part: &str| {
         !part.is_empty()
             && part
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            && part.chars().any(|c| c.is_ascii_alphanumeric())
     };
     if !valid(owner) || !valid(repo) {
         return Err("GitHub repos look like `owner/repo`.".to_string());
     }
-    let repo = repo.strip_suffix(".git").unwrap_or(repo);
     Ok(format!("git:github.com/{owner}/{repo}"))
 }
 
@@ -102,7 +105,18 @@ pub fn remove(executable: &Path, spec: &str) -> Result<String, String> {
     run_package_command(executable, "remove", spec)
 }
 
-fn run_package_command(executable: &Path, verb: &str, spec: &str) -> Result<String, String> {
+/// Where pi's package commands run from: pi's agent directory, when it
+/// exists. `pi remove` matches a local spec stored relative to the agent
+/// directory (`../../some/extension`, exactly as `pi list` prints it)
+/// against the process cwd — run from anywhere else and those rows fail
+/// with "No matching package found". A missing agent directory means pi
+/// has nothing installed to remove, so the inherited cwd is harmless.
+fn working_directory() -> Option<std::path::PathBuf> {
+    let dir = crate::discovery::agent_directory();
+    dir.is_dir().then_some(dir)
+}
+
+fn package_command(executable: &Path, verb: &str, spec: &str) -> Command {
     let mut command = Command::new(executable);
     command
         .arg(verb)
@@ -110,8 +124,15 @@ fn run_package_command(executable: &Path, verb: &str, spec: &str) -> Result<Stri
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(dir) = working_directory() {
+        command.current_dir(dir);
+    }
     crate::discovery::inherit_login_path(&mut command);
-    let output = command
+    command
+}
+
+fn run_package_command(executable: &Path, verb: &str, spec: &str) -> Result<String, String> {
+    let output = package_command(executable, verb, spec)
         .output()
         .map_err(|error| format!("could not run pi: {error}"))?;
     let tail = output_tail(&output.stdout, &output.stderr);
@@ -187,22 +208,30 @@ fn parse_list_output(text: &str) -> Vec<InstalledPackage> {
     packages
 }
 
-/// The last lines of pi's combined output, capped — enough to diagnose,
-/// not a transcript.
+/// The last lines of pi's output, capped — enough to diagnose, not a
+/// transcript. stdout comes first and stderr last (the order a terminal
+/// shows them), so what is kept is pi's complaint rather than the
+/// progress line that happens to be the last thing on stdout.
 fn output_tail(stdout: &[u8], stderr: &[u8]) -> String {
-    let mut text = String::from_utf8_lossy(stderr).into_owned();
-    let out = String::from_utf8_lossy(stdout);
-    if !out.is_empty() {
+    let mut text = String::from_utf8_lossy(stdout).into_owned();
+    let err = String::from_utf8_lossy(stderr);
+    if !err.is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        text.push_str(&out);
+        text.push_str(&err);
     }
     let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
-    let kept: Vec<&str> = lines.iter().rev().take(4).rev().copied().collect();
+    let kept: Vec<&str> = lines.iter().rev().take(8).rev().copied().collect();
     let mut tail = kept.join("\n");
     if tail.len() > 600 {
-        tail = tail[tail.len() - 600..].to_string();
+        // Cut on a character boundary: pi and npm echo the spec back, and
+        // a pasted spec can be any UTF-8; slicing mid-character panics.
+        let mut start = tail.len() - 600;
+        while !tail.is_char_boundary(start) {
+            start += 1;
+        }
+        tail = tail[start..].to_string();
     }
     tail
 }
@@ -265,6 +294,9 @@ mod tests {
             (SourceKind::GitHub, "user/"),
             (SourceKind::GitHub, "/repo"),
             (SourceKind::GitHub, "user/re po"),
+            (SourceKind::GitHub, "user/.git"),
+            (SourceKind::GitHub, "user/.."),
+            (SourceKind::GitHub, "../repo"),
         ] {
             assert!(normalize(kind, raw).is_err(), "{kind:?} {raw:?}");
         }
@@ -318,5 +350,62 @@ mod tests {
         // One spec, one argv slot: the `;` reached the fake pi as data,
         // and no `-l` was passed.
         assert_eq!(out, "install\nnpm:pi-foo; rm -rf /");
+    }
+
+    #[test]
+    fn remove_passes_the_spec_as_one_argv_element_from_the_agent_directory() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!(
+            "pie-crust-packages-remove-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("pi");
+        let mut file = std::fs::File::create(&script).unwrap();
+        writeln!(file, "#!/bin/sh").unwrap();
+        writeln!(file, "printf '%s\\n' \"$@\"").unwrap();
+        writeln!(file, "pwd -P").unwrap();
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = remove(&script, "npm:pi-foo; rm -rf /").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut lines = out.lines();
+        // One verb, one spec, no `-l` — the `;` reached pi as data.
+        assert_eq!(lines.next(), Some("remove"));
+        assert_eq!(lines.next(), Some("npm:pi-foo; rm -rf /"));
+        // pi resolves a relative local source against the cwd for this,
+        // so removal runs where user settings resolve their paths.
+        if let Some(expected) = working_directory() {
+            let shown = lines.next().expect("fake pi prints its cwd");
+            assert_eq!(
+                std::path::Path::new(shown),
+                std::fs::canonicalize(expected).unwrap().as_path()
+            );
+        }
+    }
+
+    #[test]
+    fn output_tail_keeps_the_error_not_the_progress_line() {
+        let stdout = b"Installing npm:pi-nope...\n";
+        let stderr = b"npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/pi-nope\nError: npm install pi-nope failed with code 1\n";
+        let tail = output_tail(stdout, stderr);
+        assert!(tail.starts_with("Installing npm:pi-nope...\n"), "{tail}");
+        assert!(tail.ends_with("Error: npm install pi-nope failed with code 1"));
+    }
+
+    #[test]
+    fn output_tail_cuts_on_a_character_boundary() {
+        // 600 bytes in, the cut lands inside a multi-byte character:
+        // `\u{e9}\u{5b58}` is 2 + 3 bytes per pair, so byte 411 is the
+        // second byte of an `\u{e9}`. Must not panic.
+        let stderr = format!("a{}", "\u{e9}\u{5b58}".repeat(202));
+        let tail = output_tail(b"", stderr.as_bytes());
+        assert!(!tail.is_empty());
+        assert!(tail.len() <= 600);
+        assert!(stderr.ends_with(&tail));
     }
 }
