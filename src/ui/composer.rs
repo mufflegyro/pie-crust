@@ -593,6 +593,9 @@ impl AppView {
             self.grouping_menu_open = false;
             self.grouping_submenu_open = false;
             cx.notify();
+        } else if self.package_popover_open {
+            self.package_popover_open = false;
+            cx.notify();
         } else if self.pending_backend.is_some() {
             self.pending_backend = None;
             cx.notify();
@@ -1368,6 +1371,12 @@ impl AppView {
     }
 }
 
+/// The stop button's red: the diff's deletion red, verbatim, so the
+/// two stay the same colour in both palettes.
+fn stop_background(theme: &Theme) -> Hsla {
+    theme.diff_del_text
+}
+
 fn send_button(
     busy: bool,
     aborting: bool,
@@ -1376,10 +1385,7 @@ fn send_button(
     cx: &mut Context<AppView>,
 ) -> gpui::Stateful<Div> {
     let enabled = busy || can_send;
-    // A paler stop red than the theme's full-strength error color.
-    let mut stop_bg = theme.error;
-    stop_bg.s *= 0.85;
-    stop_bg.l = (stop_bg.l + 0.10).min(0.75);
+    let stop_bg = stop_background(theme);
     div()
         .id("send-stop")
         .flex()
@@ -1490,5 +1496,13 @@ mod tests {
         // c and d rise to the front, each group keeping its incoming order.
         let ordered = favourites_first(all, &favourites);
         assert_eq!(ordered, vec![&c, &d, &a, &b]);
+    }
+
+    #[test]
+    fn stop_background_is_the_diff_deletion_red_in_both_palettes() {
+        let light = gpui_kit::theme::light();
+        assert_eq!(stop_background(&light), light.diff_del_text);
+        let dark = gpui_kit::theme::dark();
+        assert_eq!(stop_background(&dark), dark.diff_del_text);
     }
 }

@@ -151,6 +151,7 @@ pub enum SettingsPage {
     General,
     Composer,
     Harnesses,
+    Extensions,
     Sessions,
     Diagnostics,
 }
@@ -162,6 +163,7 @@ impl SettingsPage {
             SettingsPage::General => "general",
             SettingsPage::Composer => "composer",
             SettingsPage::Harnesses => "harnesses",
+            SettingsPage::Extensions => "extensions",
             SettingsPage::Sessions => "sessions",
             SettingsPage::Diagnostics => "diagnostics",
         }
@@ -173,6 +175,7 @@ impl SettingsPage {
             SettingsPage::General => "General",
             SettingsPage::Composer => "Composer",
             SettingsPage::Harnesses => "Harnesses",
+            SettingsPage::Extensions => "Extensions",
             SettingsPage::Sessions => "Sessions",
             SettingsPage::Diagnostics => "Diagnostics",
         }
@@ -186,6 +189,7 @@ fn settings_page_or_general<'de, D: Deserializer<'de>>(d: D) -> Result<SettingsP
     Ok(match raw.as_str() {
         "Composer" => SettingsPage::Composer,
         "Harnesses" => SettingsPage::Harnesses,
+        "Extensions" => SettingsPage::Extensions,
         "Sessions" => SettingsPage::Sessions,
         "Diagnostics" => SettingsPage::Diagnostics,
         _ => SettingsPage::General,

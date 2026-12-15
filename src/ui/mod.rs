@@ -3,6 +3,7 @@
 
 mod composer;
 mod extension_prompt;
+mod package_popover;
 mod palette;
 mod review;
 mod settings;
@@ -201,6 +202,16 @@ pub struct AppView {
     project_menu: Option<ProjectMenu>,
     /// The session row's menu, opened by right-click or the hover ⋯.
     session_menu: Option<SessionMenu>,
+    /// The rail package pop-up: whether it is open, which source kind
+    /// it treats input as, the field and its mirrored text, and the
+    /// install run in flight (its error, if pi refused, stays shown).
+    pub(super) package_popover_open: bool,
+    pub(super) package_kind: crate::packages::SourceKind,
+    pub(super) package_source: Entity<TextInput>,
+    pub(super) package_query: String,
+    pub(super) package_installing: bool,
+    pub(super) package_error: Option<String>,
+    _package_source: Subscription,
     /// The sidebar's transient notice pill, if one is showing.
     pub(super) sidebar_notice: Option<SidebarNotice>,
     sidebar_notice_generation: u64,
@@ -209,6 +220,14 @@ pub struct AppView {
     cap_chooser_open: bool,
     pi_version: Option<Option<String>>,
     cmd_version: Option<Option<String>>,
+    /// The Extensions settings page's list, from `pi list`: None until
+    /// first loaded (the page loads lazily, like the version probes).
+    pub(super) extensions: Option<Vec<crate::packages::InstalledPackage>>,
+    pub(super) extensions_loading: bool,
+    pub(super) extensions_error: Option<String>,
+    /// The spec whose `pi remove` is in flight, if any.
+    pub(super) removing_spec: Option<String>,
+    pub(super) extensions_scroll: ScrollHandle,
     /// The pi override field, an entity so it edits like every other field.
     pub(super) pi_executable: Entity<TextInput>,
     _pi_executable: Subscription,
@@ -322,6 +341,17 @@ impl AppView {
                 view.edit_prompt_row(row, cx);
             }
             cx.notify();
+        });
+        // The rail package pop-up's source field: typing mirrors into
+        // `package_query`, which the spec preview reads each frame.
+        let package_source = cx.new(|cx| TextInput::single_line("pi-foo or owner/repo…", cx));
+        let package_source_subscription = cx.observe(&package_source, |view, _, cx| {
+            let query = view.package_source.read(cx).text().to_string();
+            if query != view.package_query {
+                view.package_query = query;
+                view.package_error = None;
+                cx.notify();
+            }
         });
         let palette_filter =
             cx.new(|cx| TextInput::single_line("Search commands and chats...", cx));
@@ -443,6 +473,13 @@ impl AppView {
             dock_count: 0,
             watching_completions: false,
             settings_open: false,
+            package_popover_open: false,
+            package_kind: crate::packages::SourceKind::Npm,
+            package_source,
+            package_query: String::new(),
+            package_installing: false,
+            package_error: None,
+            _package_source: package_source_subscription,
             project_menu: None,
             session_menu: None,
             sidebar_notice: None,
@@ -450,6 +487,11 @@ impl AppView {
             cap_chooser_open: false,
             pi_version: None,
             cmd_version: None,
+            extensions: None,
+            extensions_loading: false,
+            extensions_error: None,
+            removing_spec: None,
+            extensions_scroll: ScrollHandle::new(),
             pi_executable,
             _pi_executable: pi_executable_subscription,
             transcript_state,
@@ -1334,6 +1376,7 @@ impl AppView {
             self.composer.read(cx).focus_handle(cx),
             self.palette_filter.read(cx).focus_handle(cx),
             self.model_filter.read(cx).focus_handle(cx),
+            self.package_source.read(cx).focus_handle(cx),
         ];
         handles.iter().any(|handle| handle == &focused)
             || self
@@ -2085,10 +2128,6 @@ impl AppView {
         self.open_palette(window, cx);
     }
 
-    fn rail_folder(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_folder(window, false, cx);
-    }
-
     /// The chat about to lose the visible slot keeps its file on its tab,
     /// then the switch runs — suspend a running turn, kill an idle child.
     fn before_switch(&mut self) {
@@ -2541,11 +2580,11 @@ impl AppView {
                 cx.listener(Self::rail_refresh),
             ))
             .child(rail_button(
-                "rail-folder",
+                "rail-package",
                 "package",
-                false,
+                self.package_popover_open,
                 theme,
-                cx.listener(Self::rail_folder),
+                cx.listener(Self::rail_package_clicked),
             ))
             .child(rail_button(
                 "rail-more",
@@ -2988,6 +3027,9 @@ impl Render for AppView {
         }
         if self.grouping_menu_open {
             root = root.child(self.grouping_menu_overlay(&theme, window, cx));
+        }
+        if self.package_popover_open {
+            root = root.child(self.package_popover_overlay(&theme, cx));
         }
         if let Some(menu) = self.transcript_state.read(cx).context_menu().copied() {
             root = root.child(self.transcript_context_menu_overlay(&menu, &theme, cx));

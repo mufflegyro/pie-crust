@@ -71,6 +71,9 @@ impl AppView {
         self.state.close_picker();
         self.settings_open = true;
         self.probe_versions(cx);
+        if self.state.settings.settings_page == SettingsPage::Extensions {
+            self.load_extensions(false, cx);
+        }
         cx.notify();
     }
 
@@ -168,7 +171,10 @@ impl AppView {
     fn settings_nav(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         const GROUPS: [(&str, &[SettingsPage]); 3] = [
             ("PERSONAL", &[SettingsPage::General, SettingsPage::Composer]),
-            ("INTEGRATIONS", &[SettingsPage::Harnesses]),
+            (
+                "INTEGRATIONS",
+                &[SettingsPage::Harnesses, SettingsPage::Extensions],
+            ),
             (
                 "CODING",
                 &[SettingsPage::Sessions, SettingsPage::Diagnostics],
@@ -229,6 +235,7 @@ impl AppView {
             SettingsPage::General => self.page_general(theme, cx),
             SettingsPage::Composer => self.page_composer(theme, cx),
             SettingsPage::Harnesses => self.page_harnesses(theme, cx),
+            SettingsPage::Extensions => self.page_extensions(theme, cx),
             SettingsPage::Sessions => self.page_sessions(theme, cx),
             SettingsPage::Diagnostics => self.page_diagnostics(theme, cx),
         };
@@ -677,6 +684,222 @@ impl AppView {
         div().flex().flex_col().gap(px(16.)).child(runtime)
     }
 
+    /// Loads the installed-package list from `pi list`, off the UI
+    /// thread (pi is a Node process; the answer takes a moment). Once
+    /// loaded it stays cached until Refresh — installing from the rail
+    /// pop-up while Settings is closed is picked up on reopen only if
+    /// the cached list is dropped, so Refresh is the honest path.
+    pub(super) fn load_extensions(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.extensions_loading || (self.extensions.is_some() && !force) {
+            return;
+        }
+        let Some(executable) = discovery::find_pi() else {
+            self.extensions = Some(Vec::new());
+            self.extensions_error = Some("pi was not found on this Mac.".to_string());
+            cx.notify();
+            return;
+        };
+        self.extensions_loading = true;
+        self.extensions_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::packages::list(&executable) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.extensions_loading = false;
+                match result {
+                    Ok(packages) => view.extensions = Some(packages),
+                    Err(error) => {
+                        view.extensions_error = Some(error);
+                        if view.extensions.is_none() {
+                            view.extensions = Some(Vec::new());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A row's ×: `pi remove <spec>` off the UI thread. The row shows
+    /// the run in flight; success drops it from the list, failure
+    /// keeps it and shows pi's error tail on the page.
+    fn remove_extension_clicked(
+        spec: String,
+    ) -> impl Fn(&mut AppView, &ClickEvent, &mut Window, &mut Context<AppView>) {
+        move |view, _: &ClickEvent, _window, cx| {
+            let spec = spec.clone();
+            if view.removing_spec.is_some() {
+                return;
+            }
+            let Some(executable) = discovery::find_pi() else {
+                view.extensions_error = Some("pi was not found on this Mac.".to_string());
+                cx.notify();
+                return;
+            };
+            view.removing_spec = Some(spec.clone());
+            view.extensions_error = None;
+            cx.notify();
+            let removed = spec.clone();
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { crate::packages::remove(&executable, &spec) })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.removing_spec = None;
+                    match result {
+                        Ok(_) => {
+                            if let Some(list) = &mut view.extensions {
+                                list.retain(|package| package.spec != removed);
+                            }
+                        }
+                        Err(error) => view.extensions_error = Some(error),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Extensions: every package pi has installed globally, each with
+    /// its remove ×. Removal runs `pi remove` (pi owns the settings
+    /// write); a removed package stops loading in new chats.
+    fn page_extensions(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut list = div()
+            .id("extensions-list")
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .max_h(px(380.))
+            .overflow_y_scroll()
+            .track_scroll(&self.extensions_scroll);
+        match &self.extensions {
+            None => {
+                list = list.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.text_muted)
+                        .child("Loading installed packages…"),
+                );
+            }
+            Some(packages) if packages.is_empty() => {
+                list = list.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.text_muted)
+                        .child("No packages installed. Add one from the rail's package button."),
+                );
+            }
+            Some(packages) => {
+                for (index, package) in packages.iter().enumerate() {
+                    let removing = self.removing_spec.as_deref() == Some(package.spec.as_str());
+                    let mut row = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(6.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .hover(|style| style.bg(theme.row_highlight))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .child(package.spec.clone()),
+                        );
+                    if package.filtered {
+                        row = row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(10.))
+                                .text_color(theme.text_placeholder)
+                                .child("filtered"),
+                        );
+                    }
+                    row =
+                        if removing {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.))
+                                    .text_color(theme.text_muted)
+                                    .child("Removing…"),
+                            )
+                        } else {
+                            row.child(
+                                div()
+                                    .id(SharedString::from(format!("extension-remove-{index}")))
+                                    .flex_shrink_0()
+                                    .w(px(22.))
+                                    .h(px(22.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .text_size(px(14.))
+                                    .text_color(theme.text_muted)
+                                    .hover(|style| style.text_color(theme.error))
+                                    .on_click(cx.listener(Self::remove_extension_clicked(
+                                        package.spec.clone(),
+                                    )))
+                                    .child("\u{d7}"),
+                            )
+                        };
+                    list = list.child(row);
+                }
+            }
+        }
+
+        let mut installed = section(theme, "INSTALLED PACKAGES")
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.text_placeholder)
+                    .child(
+                        "Everything pi loads in new chats (global installs). Removing a package deletes its cached source; running chats keep what they loaded.",
+                    ),
+            )
+            .child(list);
+        if let Some(error) = &self.extensions_error {
+            installed = installed.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.error)
+                    .child(error.clone()),
+            );
+        }
+        installed = installed.child(
+            div().flex().child(
+                div()
+                    .id("extensions-refresh")
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(theme.text_muted)
+                    .hover(|style| style.bg(theme.surface_hover))
+                    .on_click(cx.listener(|view, _: &ClickEvent, _window, cx| {
+                        view.load_extensions(true, cx);
+                    }))
+                    .child(if self.extensions_loading {
+                        "Refreshing…"
+                    } else {
+                        "Refresh"
+                    }),
+            ),
+        );
+        div().flex().flex_col().gap(px(16.)).child(installed)
+    }
+
     /// Sessions: where they live, what is saved beside them, and what the
     /// sidebar keeps hidden.
     fn page_sessions(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -1044,6 +1267,9 @@ fn nav_row(
                     view.state.save_settings();
                     cx.notify();
                 }
+                if page == SettingsPage::Extensions {
+                    view.load_extensions(false, cx);
+                }
             }),
         )
         .child(icon(page_icon(page), 13., color))
@@ -1057,6 +1283,7 @@ fn page_icon(page: SettingsPage) -> &'static str {
         SettingsPage::General => "settings-02",
         SettingsPage::Composer => "edit-02",
         SettingsPage::Harnesses => "package",
+        SettingsPage::Extensions => "layers",
         SettingsPage::Sessions => "message-01",
         SettingsPage::Diagnostics => "stethoscope",
     }

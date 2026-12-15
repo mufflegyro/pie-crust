@@ -20,6 +20,7 @@ mod export;
 mod files;
 mod git;
 mod history;
+mod packages;
 mod palette;
 mod protocol;
 mod rpc;
