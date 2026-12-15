@@ -532,17 +532,10 @@ impl AppView {
                     .px(px(14.))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child("Pie Crust"),
-                            )
-                            .child(icon("arrow-down-01", 11., theme.text_muted)),
+                            .text_size(px(15.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("Pie Crust"),
                     )
                     .child(icon_button(
                         "sidebar-search",
