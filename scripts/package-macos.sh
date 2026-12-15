@@ -18,7 +18,11 @@ DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 
 echo "==> cargo build --release"
-cargo build --release
+# Panic locations embed the path a crate was compiled from, so a stock build
+# would ship the build user's $HOME/.cargo/registry paths in the binary. Remap
+# both the home directory and the checkout root to neutral paths.
+RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/home/build --remap-path-prefix=$ROOT=/build/pie-crust" \
+  cargo build --release
 
 echo "==> assembling $APP"
 rm -rf "$APP"
