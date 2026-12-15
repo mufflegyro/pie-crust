@@ -2039,16 +2039,14 @@ fn row_view<Host: 'static>(
                 block_texts: ctx.block_texts.clone(),
                 focus: &ctx.focus,
             };
-            // Attached files box below the bubble whether or not their names
-            // appear in the text: an image sent as content left no `@path`
-            // token for the parser to find, so its name rides the row instead,
-            // and a typed path still boxes as before.
+            // Only attached files box below the bubble — images sent as
+            // content and `@path` tokens of files picked in the composer. A
+            // path the user typed in the prompt text stays plain text: it is
+            // not an attachment, so it draws no chip.
             let mut paths: Vec<String> = attachments.clone();
-            if let Some(crate::markdown::Block::Files(found)) = crate::markdown::parse(text).pop() {
-                for path in found {
-                    if !paths.contains(&path) {
-                        paths.push(path);
-                    }
+            for path in crate::markdown::leading_attachment_paths(text) {
+                if !paths.contains(&path) {
+                    paths.push(path);
                 }
             }
             let shown = crate::markdown::without_leading_attachment_tokens(text);
@@ -3273,9 +3271,9 @@ mod tests {
             ) -> impl IntoElement {
                 div().w(px(700.)).h(px(400.)).flex().child(view(
                     &[Row::User {
-                        text: "what does this show?".to_string(),
-                        // An image sent as content: no path in the text for the
-                        // parser to find, so the name rides the row.
+                        // A path typed in the prompt text is not an attachment,
+                        // so it draws no chip; the attached image still does.
+                        text: "what does /Users/x/Desktop/notes.md show?".to_string(),
                         attachments: vec![
                             "/Users/x/Desktop/Screenshot 2026-12-12 at 16.36.48.png".to_string(),
                         ],
@@ -3306,6 +3304,57 @@ mod tests {
             bounds.size.width >= px(60.),
             "the chip keeps the file name's width instead of collapsing: {}",
             bounds.size.width
+        );
+        let typed: &'static str = Box::leak("mention-0-1".to_string().into_boxed_str());
+        assert!(
+            cx.debug_bounds(typed).is_none(),
+            "a path typed in the prompt draws no chip"
+        );
+    }
+
+    #[gpui::test]
+    fn a_leading_attachment_token_still_boxes_its_file(cx: &mut gpui::TestAppContext) {
+        // A hydrated prompt carries a file attachment as a leading `@path`
+        // token and nothing in `attachments`; that file keeps its chip.
+        struct Host {
+            state: Entity<TranscriptState>,
+            focus: gpui::FocusHandle,
+            scroll: ScrollHandle,
+        }
+
+        impl gpui::Render for Host {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(700.)).h(px(400.)).flex().child(view(
+                    &[Row::User {
+                        text: "@/tmp/notes.md what is this?".to_string(),
+                        attachments: Vec::new(),
+                        persisted: true,
+                    }],
+                    &self.scroll,
+                    &self.state,
+                    None,
+                    None,
+                    &self.focus,
+                    false,
+                    &crate::theme::light(),
+                    cx,
+                ))
+            }
+        }
+
+        let (_host, cx) = cx.add_window_view(|_window, cx| Host {
+            state: cx.new(|_| TranscriptState::default()),
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+        });
+        let selector: &'static str = Box::leak("mention-0-0".to_string().into_boxed_str());
+        assert!(
+            cx.debug_bounds(selector).is_some(),
+            "the leading `@path` attachment token boxes its file"
         );
     }
 

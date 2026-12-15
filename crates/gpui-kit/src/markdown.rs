@@ -180,28 +180,54 @@ fn bare_path_destination(piece: &str) -> Option<&str> {
     last_segment_is_a_file(trimmed).then_some(trimmed)
 }
 
+/// Splits off the leading `@`-prefixed attachment tokens: the `@/path` pieces
+/// pi received with the message (what the composer's attachments become).
+/// Only the run at the very start counts — a path typed anywhere else in the
+/// prompt is prose and stays text. Returns the paths and the remaining text.
+fn leading_attachment_tokens(text: &str) -> (Vec<&str>, &str) {
+    let mut paths = Vec::new();
+    let mut rest = text;
+    loop {
+        let trimmed = rest.trim_start();
+        let Some(end) = trimmed.find(char::is_whitespace) else {
+            if trimmed.starts_with('@')
+                && let Some(destination) = bare_path_destination(trimmed)
+            {
+                paths.push(destination);
+                return (paths, "");
+            }
+            return (paths, rest);
+        };
+        let (piece, remainder) = trimmed.split_at(end);
+        if !piece.starts_with('@') {
+            return (paths, rest);
+        }
+        let Some(destination) = bare_path_destination(piece) else {
+            return (paths, rest);
+        };
+        paths.push(destination);
+        rest = remainder;
+    }
+}
+
 /// The prompt text with its leading attachment tokens removed: `@/path` pieces
 /// pi received with the message. Those files box up as chips, so printing the
 /// tokens again would show every attachment twice in its own bubble. Only the
 /// token run at the start is stripped — an `@path` a user typed mid-sentence
 /// stays in the text.
 pub fn without_leading_attachment_tokens(text: &str) -> &str {
-    let mut rest = text;
-    loop {
-        let trimmed = rest.trim_start();
-        let Some(end) = trimmed.find(char::is_whitespace) else {
-            return if bare_path_destination(trimmed).is_some() {
-                ""
-            } else {
-                rest
-            };
-        };
-        let (piece, remainder) = trimmed.split_at(end);
-        if bare_path_destination(piece).is_none() {
-            return rest;
-        }
-        rest = remainder;
-    }
+    leading_attachment_tokens(text).1
+}
+
+/// The paths of the leading `@path` attachment tokens — the files a user
+/// prompt boxes as chips. Attached files only: a path the user typed in the
+/// prompt text boxes nothing.
+pub fn leading_attachment_paths(text: &str) -> Vec<String> {
+    leading_attachment_tokens(text)
+        .0
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }
 
 impl Builder {
@@ -600,6 +626,30 @@ mod tests {
             without_leading_attachment_tokens("@someone look"),
             "@someone look"
         );
+        // A leading path typed without the attachment marker is text, not a
+        // token — it stays in the bubble and draws no chip.
+        assert_eq!(
+            without_leading_attachment_tokens("/tmp/one.png what colour?"),
+            "/tmp/one.png what colour?"
+        );
+    }
+
+    #[test]
+    fn only_leading_attachment_tokens_name_chip_files() {
+        assert_eq!(
+            leading_attachment_paths("@/tmp/one.png @/tmp/two.md what colour?"),
+            vec!["/tmp/one.png".to_string(), "/tmp/two.md".to_string()]
+        );
+        // A token alone is the whole prompt.
+        assert_eq!(
+            leading_attachment_paths("@/tmp/one.png"),
+            vec!["/tmp/one.png".to_string()]
+        );
+        // Paths typed in the prompt text are prose, not attachments.
+        assert!(leading_attachment_paths("see /tmp/one.png please").is_empty());
+        assert!(leading_attachment_paths("check src/app.rs").is_empty());
+        // A path typed after the prose, even with an `@`, is not leading.
+        assert!(leading_attachment_paths("look at @/tmp/one.png").is_empty());
     }
 
     #[test]
