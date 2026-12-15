@@ -728,7 +728,7 @@ fn is_markdown_path(path: &Path) -> bool {
 }
 
 /// Read a preview file's first [`PREVIEW_CAP`] bytes. Binary sniffing is a
-/// NUL in the first 8 KiB (the file browser issue's rule); the cut lands
+/// NUL in the first 8 KiB; the cut lands
 /// on a char boundary after the lossy conversion, as `git::patch` does, so
 /// a multi-byte character straddling the cap truncates instead of
 /// panicking. Markdown blocks and the raw line table are both built here,

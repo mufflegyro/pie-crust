@@ -145,8 +145,6 @@ tests/fixtures/       fake-pi.sh — canned JSONL for the end-to-end test
 scripts/              packaging
 ```
 
-The full product definition and architecture live in [`SCOPE.md`](./SCOPE.md).
-
 ## Notes
 
 - The app writes only under `~/Library/Application Support/Pie Crust/`.

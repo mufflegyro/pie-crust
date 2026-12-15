@@ -262,7 +262,7 @@ pub struct AppState {
     pub busy: bool,
     pub loading_history: bool,
     /// pi is compacting this chat's context: a rewind is refused until it
-    /// ends (the issue's "busy (streaming/compacting/aborting)").
+    /// ends (a busy chat — streaming, compacting or aborting — cannot rewind).
     pub compacting: bool,
     /// What the file preview painted for this open (message count and
     /// last message's timestamp), so the `get_messages` answer can be
@@ -1670,8 +1670,8 @@ impl AppState {
     }
 
     /// Restores the incoming session's own level. A session without one keeps
-    /// the level it inherited — the issue's "new session inherits the
-    /// last-used level" — and pi's own `get_state` still wins afterwards when
+    /// the level it inherited — a new session inherits the last-used level —
+    /// and pi's own `get_state` still wins afterwards when
     /// it reports one.
     fn restore_thinking(&mut self) {
         if let Some(file) = self.session_file.clone()

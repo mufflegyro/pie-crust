@@ -78,8 +78,7 @@ pub fn light() -> Theme {
 /// The dark appearance, following macOS dark surfaces: not-inverted greys
 /// (the chrome band lifts slightly instead of sinking), a card a step above
 /// the window, and the system's dark-mode accent. The four text colors are
-/// contrast-checked against their backgrounds by `scripts/contrast.py`;
-/// ratios are recorded in the settings issue's Notes.
+/// contrast-checked against their backgrounds by `scripts/contrast.py`.
 pub fn dark() -> Theme {
     Theme {
         background: rgb(0x1c1c1e).into(),

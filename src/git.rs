@@ -1,7 +1,7 @@
 //! The review pane's data layer: read-only git through the `git` binary.
 //!
 //! No git library — `std::process::Command` against a resolved binary, one
-//! executable and no shell, the rule SCOPE.md §6 already sets for `pi` and
+//! executable and no shell, the same rule as for `pi` and
 //! `cmd`. Every call carries `GIT_OPTIONAL_LOCKS=0`, so even `git status`
 //! never refreshes (and rewrites) `.git/index`; nothing in this module
 //! writes to the repository at all. The parsers are pure functions over

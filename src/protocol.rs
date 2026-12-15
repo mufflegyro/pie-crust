@@ -1,7 +1,8 @@
 //! The pi RPC records the MVP understands.
 //!
-//! The wire format is one JSON object per line in both directions. M1 speaks
-//! the eight commands in SCOPE §3.5, renders streamed assistant text, and uses
+//! The wire format is one JSON object per line in both directions. This module
+//! speaks the eight commands in the RPC surface, renders streamed assistant
+//! text, and uses
 //! `get_messages` to restore a resumed conversation. Unknown record types are
 //! reported for diagnostics rather than ending the session.
 

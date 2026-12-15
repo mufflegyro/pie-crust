@@ -91,9 +91,8 @@ fn clamped_menu_position(
     )
 }
 
-/// Whether `PI_MVP_TRACE=scroll` asked for the wheel→frame latency trace (see
-/// `meta/issues/fix-scroll-onset-latency.md`). Checked once; silent and free
-/// when unset.
+/// Whether `PI_MVP_TRACE=scroll` asked for the wheel→frame latency trace.
+/// Checked once; silent and free when unset.
 fn trace_scroll_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("PI_MVP_TRACE").is_some_and(|value| value == "scroll"))
@@ -229,8 +228,8 @@ pub struct TranscriptState {
     /// the app's lifetime.
     parsed_blocks: std::rc::Rc<std::cell::RefCell<HashMap<u64, Vec<Block>>>>,
     /// The layout the reader's scroll offset was last valid for, so a height
-    /// change above the viewport can be scrolled away (see
-    /// `meta/issues/fix-scroll-anchoring.md`). Shared like `virtual_rows`.
+    /// change above the viewport can be scrolled away. Shared like
+    /// `virtual_rows`.
     scroll_anchor: std::rc::Rc<std::cell::RefCell<Option<ScrollAnchorBaseline>>>,
     /// Each built turn's direct children (activity card, notices, answer),
     /// measured so a change inside the turn the reader is looking at can be
@@ -1609,7 +1608,7 @@ pub fn view_with_prompt_rewind<Host: 'static>(
         .child(div().w_full().flex().justify_center().child(column));
 
     // The relative wrapper is only the pill's anchor: the scroll view
-    // keeps its own plain-block sizing inside (see AGENTS.md).
+    // keeps its own plain-block sizing inside, never a flex column.
     let mut wrapped = div()
         .relative()
         .flex()

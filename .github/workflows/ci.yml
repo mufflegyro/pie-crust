@@ -1,7 +1,7 @@
 name: CI
 
 # The product is macOS-only (GPUI/Metal), so the gates run there too —
-# the same three commands SCOPE.md §8 defines.
+# the same three commands the README lists.
 
 on:
   push:

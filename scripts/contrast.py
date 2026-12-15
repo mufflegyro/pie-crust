@@ -3,8 +3,7 @@
 
 Reads the palettes straight out of crates/gpui-kit/src/theme.rs (so the
 numbers can never drift from the code), composites any alpha over the
-background it sits on, and checks the thresholds the settings issue sets
-for the dark theme:
+background it sits on, and checks the thresholds the dark theme targets:
 
     text            vs background   >= 4.5:1
     text_muted      vs background   >= 4.5:1
@@ -12,7 +11,7 @@ for the dark theme:
     user_bubble_text vs user_bubble >= 4.5:1
 
 The light palette is printed as reference only: it is the shipped
-PiCode-derived palette and this issue does not change it.
+PiCode-derived palette and is not held to the dark thresholds.
 
 Run:  python3 scripts/contrast.py        (exit 1 on a dark failure)
 """

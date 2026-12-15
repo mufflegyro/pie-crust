@@ -352,7 +352,8 @@ fn files_chips_styled<Host: 'static>(
         // A pixel maximum, not `max_w_full`: a percentage maximum inside a
         // wrapping row resolves against a width taffy does not have yet, and
         // with `min_w(0)` the chip collapses to nothing but its ellipsis —
-        // the AGENTS.md flex-width trap. The repo's own chips cap the same way.
+        // the flex-width trap this kit hit before. The repo's own chips cap
+        // the same way.
         let mut chip = div()
             .id(SharedString::from(format!("mention-{row}-{index}")))
             // `id` is element identity; the test harness looks chips up by
