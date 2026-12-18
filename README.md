@@ -3,6 +3,8 @@
 A macOS desktop client for [pi] and [Command Code]: open a project, talk to a
 coding agent, watch it work, close the app, come back.
 
+![Pie Crust](pie-crust-png.png)
+
 Pie Crust is a **client, not a replacement**. It launches the installed agent
 runtime as a child process, speaks its JSONL stream, and draws the
 conversation. The runtime keeps owning messages, models, queues, compaction,
