@@ -5301,8 +5301,10 @@ mod tests {
         assert!(!flags[0], "the oldest unit waits for a later frame");
 
         // Parked at the top: the budget centres on the viewport instead.
-        let mut parked = TranscriptState::default();
-        parked.left_bottom = true;
+        let parked = TranscriptState {
+            left_bottom: true,
+            ..Default::default()
+        };
         let (flags, measuring) = build_flags(&units, &rows, &parked, &measured, 0., 240.);
         assert!(measuring);
         assert_eq!(
