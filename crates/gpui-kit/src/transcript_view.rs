@@ -25,6 +25,17 @@ const COPIED_MS: u64 = 1500;
 /// How many viewport heights of rows stay built above and below the viewport,
 /// so scrolling finds them already laid out.
 const OVERSCAN_SCREENS: f32 = 2.0;
+/// How many *unmeasured* units one frame may build while measuring a fresh
+/// transcript. Unmeasured units must build to be measured, but building every
+/// one in a single frame makes that frame — and every buffer GPUI sizes from
+/// a frame (its element arena, layout and line-layout caches, all of which
+/// keep their largest-ever capacity for the process's lifetime) — as large as
+/// the whole history. On a long session that one frame retains hundreds of
+/// megabytes long after its elements are gone. The budget spreads the
+/// measuring over successive frames (the view re-notifies itself while any
+/// remain, nearest the reader first), so a frame's buffers stay
+/// viewport-sized however much history is opened or revealed.
+const UNMEASURED_BUILD_BUDGET: usize = 48;
 /// The transcript column's top padding: unit tops are content coordinates
 /// measured from the document top, padding included, so the padding is part
 /// of every cumulative top the scroll anchor computes.
@@ -297,12 +308,16 @@ impl VirtualRows {
     /// Records this frame's laid-out children, in unit order. When the
     /// column carries a host header, `children[0]` is the header and
     /// the units follow it — the header's height is kept separately
-    /// and never recorded as a unit.
+    /// and never recorded as a unit. Only units the frame actually built
+    /// (`built`) are recorded: an unbuilt unit's child is a spacer whose
+    /// placeholder height must never be recorded as its measurement, or
+    /// the unit would count as measured and never build at all.
     fn record(
         &mut self,
         fingerprints: &[u64],
         children: &[gpui::Bounds<gpui::Pixels>],
         has_header: bool,
+        built: &[bool],
     ) {
         let Some(width) = children
             .iter()
@@ -327,9 +342,15 @@ impl VirtualRows {
         } else {
             children
         };
-        for (fingerprint, bounds) in fingerprints.iter().zip(unit_children) {
-            self.heights
-                .insert(*fingerprint, f32::from(bounds.size.height));
+        for ((fingerprint, bounds), built) in fingerprints
+            .iter()
+            .zip(unit_children)
+            .zip(built.iter())
+        {
+            if *built {
+                self.heights
+                    .insert(*fingerprint, f32::from(bounds.size.height));
+            }
         }
         // A streaming reply changes its fingerprint on every flush, so heights
         // for text that no longer exists would pile up for the whole reply.
@@ -1341,7 +1362,7 @@ pub fn view_with_prompt_rewind<Host: 'static>(
     // outside the viewport (plus overscan) become empty space of exactly their
     // measured height, so the layout — and the scroll maximum — is unchanged.
     let units = units(rows, busy);
-    let (virtual_rows, fingerprints, flags, heights) = {
+    let (virtual_rows, fingerprints, flags, heights, measuring) = {
         let state_ref = state.read(cx);
         let fingerprints: Vec<u64> = units
             .iter()
@@ -1424,7 +1445,7 @@ pub fn view_with_prompt_rewind<Host: 'static>(
                 }
             }
         }
-        let flags = {
+        let (flags, measuring) = {
             let measured = virtual_rows.borrow();
             build_flags(
                 &units,
@@ -1435,7 +1456,7 @@ pub fn view_with_prompt_rewind<Host: 'static>(
                 viewport_height,
             )
         };
-        (virtual_rows, fingerprints, flags, heights)
+        (virtual_rows, fingerprints, flags, heights, measuring)
     };
 
     // This frame's block registry: every selectable block records itself
@@ -1514,12 +1535,14 @@ pub fn view_with_prompt_rewind<Host: 'static>(
 
         // Record what actually laid out, so the next frame can spacerize
         // whatever is out of view. The header (when present) is the
-        // column's first child and must not be recorded as a unit.
+        // column's first child and must not be recorded as a unit. Only
+        // built units are recorded (see `VirtualRows::record`).
         let record_prints = fingerprints.clone();
+        let record_built = flags.clone();
         column = column.on_children_prepainted(move |children, _window, _cx| {
             virtual_rows
                 .borrow_mut()
-                .record(&record_prints, &children, has_header);
+                .record(&record_prints, &children, has_header, &record_built);
         });
     }
 
@@ -1532,11 +1555,17 @@ pub fn view_with_prompt_rewind<Host: 'static>(
         let state_entity = state.clone();
         let rendered = next_blocks.borrow().clone();
         let live_keys = live_parse_keys(rows, state.read(cx));
+        let host_id = cx.entity_id();
         cx.defer(move |cx| {
             state_entity.update(cx, |state, _cx| {
                 state.refresh_blocks(&rendered);
                 prune_parse_cache(&mut state.parsed_blocks.borrow_mut(), &live_keys);
             });
+            // Measuring a fresh transcript takes several budgeted frames;
+            // schedule the next one so it proceeds without waiting for input.
+            if measuring {
+                cx.notify(host_id);
+            }
         });
     }
 
@@ -1826,9 +1855,12 @@ fn hash_row(row: &Row, hasher: &mut impl std::hash::Hasher) {
     }
 }
 
-/// Which units to build this frame. A unit with no measured height is always
-/// built (that is the only way it can be measured); the rest are built when
-/// they intersect the viewport plus [`OVERSCAN_SCREENS`] either side.
+/// Which units to build this frame, and whether measuring is still in
+/// progress. A unit with no measured height must build to be measured, but
+/// only [`UNMEASURED_BUILD_BUDGET`] of them build per frame (nearest the
+/// reader first; the caller re-renders while the returned flag is set);
+/// measured units build when they intersect the viewport plus
+/// [`OVERSCAN_SCREENS`] either side.
 pub(crate) fn build_flags(
     units: &[Unit],
     rows: &[Row],
@@ -1836,15 +1868,25 @@ pub(crate) fn build_flags(
     measured: &VirtualRows,
     offset_y: f32,
     viewport: f32,
-) -> Vec<bool> {
+) -> (Vec<bool>, bool) {
     let overscan = viewport.max(1.) * OVERSCAN_SCREENS;
     let top = -offset_y - overscan;
     let bottom = -offset_y + viewport + overscan;
 
     let mut flags = Vec::with_capacity(units.len());
+    let mut unmeasured: Vec<usize> = Vec::new();
     // Units start below the header; content coordinates include it.
     let mut y = measured.header_height.unwrap_or(0.);
-    for unit in units {
+    // The unit whose predicted top sits nearest the viewport's top line:
+    // the centre of the measuring budget when the reader is parked.
+    let viewport_top = -offset_y;
+    let mut anchor = 0usize;
+    let mut anchor_distance = f32::INFINITY;
+    for (index, unit) in units.iter().enumerate() {
+        if (y - viewport_top).abs() < anchor_distance {
+            anchor_distance = (y - viewport_top).abs();
+            anchor = index;
+        }
         match measured.height(fingerprint(*unit, rows, state)) {
             Some(height) => {
                 let end = y + height;
@@ -1852,13 +1894,28 @@ pub(crate) fn build_flags(
                 y = end;
             }
             None => {
-                // Unmeasured: build it, and treat its height as zero for this
-                // frame's arithmetic — it is measured before the next frame.
+                // Unmeasured: it must build to be measured, and its height
+                // counts as zero for this frame's arithmetic.
                 flags.push(true);
+                unmeasured.push(index);
             }
         }
     }
-    flags
+    if state.following() {
+        anchor = units.len().saturating_sub(1);
+    }
+    let measuring = unmeasured.len() > UNMEASURED_BUILD_BUDGET;
+    if measuring {
+        // Build only the budget's worth nearest the reader this frame; the
+        // rest stay unbuilt (zero-height spacers) until a later frame
+        // measures them. Every built unit is measured by this frame's
+        // prepaint, so successive frames make progress and terminate.
+        unmeasured.sort_by_key(|&index| (index.abs_diff(anchor), index));
+        for &index in &unmeasured[UNMEASURED_BUILD_BUDGET..] {
+            flags[index] = false;
+        }
+    }
+    (flags, measuring)
 }
 
 /// The content-coordinate top of unit `index` under predicted heights, or
@@ -3414,8 +3471,10 @@ mod tests {
 
         let state = TranscriptState::default();
         let mut measured = VirtualRows::default();
-        // Nothing measured yet: every unit must be built so it can be.
-        let flags = build_flags(&units, &rows, &state, &measured, 0., 240.);
+        // Nothing measured yet: every unit must be built so it can be
+        // (12 units fit the per-frame measuring budget).
+        let (flags, measuring) = build_flags(&units, &rows, &state, &measured, 0., 240.);
+        assert!(!measuring, "a dozen units measure within one frame");
         assert!(
             flags.iter().all(|build| *build),
             "an unmeasured row is built"
@@ -3427,7 +3486,7 @@ mod tests {
                 .heights
                 .insert(fingerprint(*unit, &rows, &state), 100.);
         }
-        let flags = build_flags(&units, &rows, &state, &measured, 0., 240.);
+        let (flags, _) = build_flags(&units, &rows, &state, &measured, 0., 240.);
         // Window is [0 - 480, 240 + 480] = [-480, 720].
         assert!(
             flags[0] && flags[7],
@@ -3437,7 +3496,7 @@ mod tests {
 
         // Scrolled to the end, the far rows are skipped and the last are built.
         let max = 1200. - 240.;
-        let flags = build_flags(&units, &rows, &state, &measured, -max, 240.);
+        let (flags, _) = build_flags(&units, &rows, &state, &measured, -max, 240.);
         assert!(
             !flags[0],
             "the first rows are skipped at the end: {flags:?}"
@@ -3457,7 +3516,7 @@ mod tests {
                 .insert(fingerprint(*unit, &rows, &state), 100.);
         }
         let max = 200.0_f32 - 240.;
-        let flags = build_flags(&planned, &rows, &state, &measured, max.min(0.0), 240.);
+        let (flags, _) = build_flags(&planned, &rows, &state, &measured, max.min(0.0), 240.);
         assert!(flags.iter().any(|build| *build), "something is built");
 
         // The old height is keyed by the old content; new content has no height
@@ -5065,6 +5124,7 @@ mod tests {
             &[10, 11],
             &[bounds(0., 42.), bounds(42., 100.), bounds(142., 80.)],
             true,
+            &[true, true],
         );
         assert_eq!(rows.header_height, Some(42.));
         assert_eq!(rows.height(10), Some(100.));
@@ -5072,7 +5132,7 @@ mod tests {
 
         // Without a header, children are units from the first.
         let mut plain = VirtualRows::default();
-        plain.record(&[10], &[bounds(0., 100.)], false);
+        plain.record(&[10], &[bounds(0., 100.)], false, &[true]);
         assert_eq!(plain.height(10), Some(100.));
         assert_eq!(plain.header_height, None);
     }
@@ -5209,5 +5269,69 @@ mod tests {
         }
         prune_parse_cache(&mut small, &[7]);
         assert_eq!(small.len(), 18, "only clearly-oversized caches prune");
+    }
+
+    #[test]
+    fn unmeasured_builds_are_budgeted_per_frame() {
+        // Regression (memory, 2026-12-18): a fresh transcript built every
+        // unmeasured unit in one frame, and GPUI's per-frame buffers (arena,
+        // layout caches) keep the largest frame's capacity for the life of
+        // the process — opening or revealing a long session retained
+        // ~100x its text size (1.1 GB at 3000 turns / 12 MB). One frame now
+        // builds at most the budget's worth of unmeasured units, nearest
+        // the reader first, and reports that measuring is still in progress.
+        let rows: Vec<Row> = (0..200).map(|index| user(&format!("turn {index}"))).collect();
+        let units = units(&rows, false);
+        let measured = VirtualRows::default();
+
+        // Following the newest reply: the budget builds from the end.
+        let state = TranscriptState::default();
+        assert!(state.following());
+        let (flags, measuring) = build_flags(&units, &rows, &state, &measured, 0., 240.);
+        assert!(measuring, "200 unmeasured units cannot measure in one frame");
+        assert_eq!(
+            flags.iter().filter(|build| **build).count(),
+            UNMEASURED_BUILD_BUDGET,
+            "one frame builds only the budget's worth of unmeasured units"
+        );
+        assert!(flags[199], "the newest unit builds first");
+        assert!(!flags[0], "the oldest unit waits for a later frame");
+
+        // Parked at the top: the budget centres on the viewport instead.
+        let mut parked = TranscriptState::default();
+        parked.left_bottom = true;
+        let (flags, measuring) = build_flags(&units, &rows, &parked, &measured, 0., 240.);
+        assert!(measuring);
+        assert_eq!(
+            flags.iter().filter(|build| **build).count(),
+            UNMEASURED_BUILD_BUDGET
+        );
+        assert!(flags[0], "the unit at the viewport builds first");
+        assert!(!flags[199], "the far end waits");
+    }
+
+    #[test]
+    fn recording_skips_unbuilt_units() {
+        // An unbuilt unit's child is a zero-height spacer; recording it
+        // would mark the unit measured at 0 and it would never build.
+        fn bnd(top: f32, height: f32) -> gpui::Bounds<gpui::Pixels> {
+            gpui::bounds(
+                gpui::point(px(0.), px(top)),
+                gpui::size(px(100.), px(height)),
+            )
+        }
+        let mut cache = VirtualRows::default();
+        cache.record(
+            &[10, 11],
+            &[bnd(0., 100.), bnd(100., 0.)],
+            false,
+            &[true, false],
+        );
+        assert_eq!(cache.height(10), Some(100.), "a built unit is measured");
+        assert_eq!(
+            cache.height(11),
+            None,
+            "a spacer's placeholder height is not a measurement"
+        );
     }
 }
