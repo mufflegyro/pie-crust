@@ -1,6 +1,6 @@
 [package]
 name = "pie-crust"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "MIT"
 description = "Pie Crust — a macOS desktop client for the pi and Command Code coding agents"
