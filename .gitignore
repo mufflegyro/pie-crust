@@ -3,3 +3,11 @@
 .DS_Store
 .commandcode/
 .pi/
+
+# Internal docs: local-only, never committed to the public repo (see the
+# sync rules in AGENTS.md). They stay on disk for agents and the issue
+# tracker; version them in a private repo if they need history.
+/AGENTS.md
+/SCOPE.md
+/generic-agents.md
+/meta/
