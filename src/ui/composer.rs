@@ -830,16 +830,29 @@ impl AppView {
                     theme.text_placeholder
                 },
             ));
-        if enabled {
+        let row = if enabled {
             row.cursor_pointer()
                 .hover(|style| style.opacity(0.7))
                 .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
                     view.open_picker(picker, window, cx);
                 }))
-                .into_any_element()
         } else {
-            row.into_any_element()
-        }
+            row
+        };
+        // The chip's painted bounds anchor its picker the next frame.
+        let bounds = match picker {
+            Picker::Models => self.model_chip_bounds.clone(),
+            Picker::Thinking => self.thinking_chip_bounds.clone(),
+            _ => self.composer_card.clone(),
+        };
+        div()
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(found) = children.first() {
+                    bounds.set(Some(*found));
+                }
+            })
+            .child(row)
+            .into_any_element()
     }
 
     pub(super) fn picker_overlay(
@@ -1047,7 +1060,7 @@ impl AppView {
             .rounded(px(12.))
             .bg(theme.surface)
             .border_1()
-            .border_color(theme.border)
+            .border_color(theme.popover_border)
             .shadow(shadow(theme))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
@@ -1062,7 +1075,7 @@ impl AppView {
                     .border_color(theme.border)
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(15.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .child(title),
@@ -1087,39 +1100,46 @@ impl AppView {
             // its query is the typed token — so it shows no filter.
             .when(picker != Picker::Commands, |panel| {
                 panel.child(
-                    div()
-                        .w_full()
-                        .px(px(8.))
-                        .py(px(8.))
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w(px(0.))
-                                .rounded(px(7.))
-                                .bg(theme.sidebar)
-                                .border_1()
-                                .border_color(theme.border)
-                                .child(self.model_filter.clone()),
-                        ),
+                    div().w_full().px(px(8.)).pt(px(9.)).pb(px(3.)).child(
+                        div()
+                            .w_full()
+                            .min_w(px(0.))
+                            .rounded(px(7.))
+                            .bg(theme.sidebar)
+                            .border_1()
+                            .border_color(theme.popover_border)
+                            .child(self.model_filter.clone()),
+                    ),
                 )
             })
             .child(list);
 
-        // A popover above the composer's right edge, where the model chip is,
-        // instead of a panel floating in the middle of the window.
+        // A popover resting just above the composer card, flush with the
+        // chip that opened it: the model and thinking chips sit at the
+        // card's right, so the panel's right edge rides their right edge.
+        // The slash menu is typed in the composer, not clicked, and keeps
+        // the card's right edge.
+        let trigger = match self.state.picker {
+            Picker::Models => self.model_chip_bounds.get(),
+            Picker::Thinking => self.thinking_chip_bounds.get(),
+            _ => None,
+        };
         let panel = if let Some(card) = anchor {
-            let right = (window.width - card.right()).max(px(8.));
             let bottom = (window.height - card.top() + px(8.)).max(px(0.));
             let max_h = (card.top() - px(16.)).clamp(px(220.), px(480.));
-            panel.absolute().right(right).bottom(bottom).max_h(max_h)
+            let width = px(460.);
+            let anchor_right = trigger.map_or_else(|| card.right(), |chip| chip.right());
+            let left = (anchor_right - width)
+                .min(window.width - width - px(8.))
+                .max(px(8.));
+            panel.absolute().left(left).bottom(bottom).max_h(max_h)
         } else {
             panel
         };
 
+        // No backdrop tint: the window behind a picker stays as the reader
+        // left it — the panel's own border carries the edge.
         gpui_kit::shell::backdrop("picker-backdrop")
-            .bg(gpui_kit::shell::backdrop_tint())
             .on_click(cx.listener(Self::close_picker_clicked))
             .child(panel)
     }
@@ -1136,14 +1156,14 @@ impl AppView {
     /// The working-folder pill in the controls row, sized to its name.
     /// Clicking it opens the project switcher: the sidebar's folders,
     /// filterable, plus New project.
-    fn project_chip(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn project_chip(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let name = self
             .state
             .current_project
             .as_ref()
             .map(|path| discovery::project_name(path))
             .unwrap_or_default();
-        div()
+        let chip = div()
             .id("project-chip")
             .max_w(px(260.))
             .flex()
@@ -1169,7 +1189,16 @@ impl AppView {
                     .text_color(theme.text)
                     .child(name),
             )
-            .child(icon("arrow-down-01", 9., theme.text_placeholder))
+            .child(icon("arrow-down-01", 9., theme.text_placeholder));
+        // The chip's painted bounds anchor the switcher above it.
+        let bounds = self.project_chip_bounds.clone();
+        div()
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(found) = children.first() {
+                    bounds.set(Some(*found));
+                }
+            })
+            .child(chip)
     }
 
     /// Opens (or closes) the switcher, taking the overlay slot the way the
@@ -1319,8 +1348,8 @@ impl AppView {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .h(px(30.))
-                .px(px(10.))
+                .h(px(32.))
+                .px(px(8.))
                 .rounded(px(7.))
                 .text_size(px(13.))
                 .text_color(theme.text)
@@ -1336,14 +1365,13 @@ impl AppView {
 
         let panel = div()
             .id("project-picker-panel")
-            .w(px(300.))
-            .max_h(px(440.))
+            .w(px(320.))
             .flex()
             .flex_col()
             .rounded(px(12.))
             .bg(theme.surface)
             .border_1()
-            .border_color(theme.border)
+            .border_color(theme.popover_border)
             .shadow(shadow(theme))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
@@ -1351,34 +1379,77 @@ impl AppView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .px(px(10.))
-                    .py(px(8.))
+                    .justify_between()
+                    .h(px(40.))
+                    .px(px(14.))
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(icon("search-01", 13., theme.text_placeholder))
                     .child(
                         div()
-                            .w_full()
-                            .min_w(px(0.))
-                            .child(self.project_filter.clone()),
+                            .text_size(px(15.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("Projects"),
+                    )
+                    .child(
+                        div()
+                            .id("project-picker-close")
+                            .px(px(6.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(15.))
+                            .text_color(theme.text_muted)
+                            .hover(|style| style.text_color(theme.text))
+                            .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                                view.close_project_picker(window, cx);
+                            }))
+                            .child("×"),
                     ),
+            )
+            .child(
+                div().w_full().px(px(8.)).pt(px(9.)).pb(px(3.)).child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(theme.popover_border)
+                        .bg(theme.sidebar)
+                        .child(div().pl(px(8.)).flex().items_center().child(icon(
+                            "search-01",
+                            13.,
+                            theme.text_placeholder,
+                        )))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(self.project_filter.clone()),
+                        ),
+                ),
             )
             .child(list);
 
         let panel = if let Some(card) = anchor {
-            // Anchored above the chip, which occupies the 30-odd pixels
-            // between the card's top edge and the panel's bottom.
-            let left = (card.left() + px(10.)).max(px(8.));
-            let bottom = (window.height - card.top() + px(34.)).max(px(8.));
-            let max_h = (card.top() - px(40.)).clamp(px(200.), px(420.));
+            // Just above the composer card, flush with the folder chip that
+            // opened it (and clamped to the window).
+            let width = px(320.);
+            let chip_left = self
+                .project_chip_bounds
+                .get()
+                .map_or(card.left() + px(10.), |chip| chip.left());
+            let left = chip_left.min(window.width - width - px(8.)).max(px(8.));
+            let bottom = (window.height - card.top() + px(8.)).max(px(0.));
+            let max_h = (card.top() - px(16.)).clamp(px(220.), px(440.));
             panel.absolute().left(left).bottom(bottom).max_h(max_h)
         } else {
             panel.absolute().left(px(24.)).bottom(px(140.))
         };
 
+        // No backdrop tint: the picker floats over the undimmed chat.
         gpui_kit::shell::backdrop("project-picker-backdrop")
-            .bg(gpui_kit::shell::backdrop_tint())
             .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
                 view.close_project_picker(window, cx);
             }))

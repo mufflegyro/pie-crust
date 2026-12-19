@@ -28,6 +28,10 @@ pub struct Theme {
     /// The selected icon in the rail.
     pub rail_selection: Hsla,
     pub border: Hsla,
+    /// Floating pickers and popovers, which sit over undimmed content: a
+    /// step clearer than the hairline `border` so the panel's edge reads on
+    /// the white pane without a backdrop tint behind it.
+    pub popover_border: Hsla,
     pub text: Hsla,
     pub text_muted: Hsla,
     pub text_placeholder: Hsla,
@@ -64,6 +68,7 @@ pub fn light() -> Theme {
         row_highlight: rgba(0x0000000e).into(),
         rail_selection: rgb(0xe5e5e5).into(),
         border: rgb(0xe6e6e6).into(),
+        popover_border: rgba(0x0000002e).into(),
         text: rgb(0x1d1d1f).into(),
         text_muted: rgba(0x00000080).into(),
         text_placeholder: rgba(0x00000047).into(),
@@ -99,6 +104,7 @@ pub fn dark() -> Theme {
         row_highlight: rgba(0xffffff14).into(),
         rail_selection: rgb(0x3a3a3c).into(),
         border: rgb(0x3a3a3c).into(),
+        popover_border: rgba(0xffffff2e).into(),
         text: rgb(0xf5f5f7).into(),
         text_muted: rgba(0xffffff99).into(),
         text_placeholder: rgba(0xffffff73).into(),

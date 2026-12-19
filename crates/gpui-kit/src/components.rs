@@ -174,6 +174,10 @@ pub fn pulsing_dot_sized(id: &'static str, color: Hsla, size: Pixels) -> impl In
     )
     .into_any_element()
 }
+/// One row of a picker list: a dot marking the current choice, the label at
+/// body size, and a muted detail trailing it. The selection (arrow keys or
+/// hover) is the row's fill; the current row is the accent dot — no accent
+/// bar down the edge, which read as a second list marker beside the dot.
 pub fn picker_row(
     id: String,
     label: String,
@@ -191,14 +195,10 @@ pub fn picker_row(
         .gap(px(10.))
         .pl(px(8.))
         .pr(px(10.))
-        .py(px(7.))
-        .rounded(px(6.))
-        .border_l_2()
-        .border_color(if selected {
-            theme.accent
-        } else {
-            theme.surface
-        })
+        .py(px(6.))
+        .rounded(px(7.))
+        // 20 px leading locks every row at 32 px, the reference's rhythm.
+        .line_height(px(20.))
         .cursor_pointer()
         .when(current, |row| row.bg(theme.row_highlight))
         .when(selected, |row| row.bg(theme.surface_hover))
@@ -218,26 +218,22 @@ pub fn picker_row(
                         .bg(if current {
                             theme.accent
                         } else {
-                            theme.surface_hover
+                            theme.text_placeholder.opacity(0.6)
                         }),
                 )
                 .child(
                     div()
                         .min_w(px(0.))
                         .truncate()
-                        .text_size(px(12.))
-                        .text_color(if current {
-                            theme.text
-                        } else {
-                            theme.text_muted
-                        })
+                        .text_size(px(13.))
+                        .text_color(theme.text)
                         .child(label),
                 ),
         )
         .child(
             div()
                 .max_w(px(190.))
-                .text_size(px(10.))
+                .text_size(px(11.))
                 .text_color(theme.text_placeholder)
                 .truncate()
                 .child(detail),

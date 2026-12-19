@@ -249,6 +249,11 @@ pub struct AppView {
     /// The composer card's last painted bounds, used to anchor the model
     /// picker to it rather than the middle of the window.
     pub(super) composer_card: std::rc::Rc<std::cell::Cell<Option<Bounds<gpui::Pixels>>>>,
+    /// The composer chips' last painted bounds: each picker opens above the
+    /// chip that triggered it, flush with the composer card's top edge.
+    pub(super) project_chip_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<gpui::Pixels>>>>,
+    pub(super) model_chip_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<gpui::Pixels>>>>,
+    pub(super) thinking_chip_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<gpui::Pixels>>>>,
     /// The sidebar customize button's last painted bounds, so the
     /// Grouping popover can anchor under it (and flip its submenu).
     pub(super) grouping_button: std::rc::Rc<std::cell::Cell<Option<Bounds<gpui::Pixels>>>>,
@@ -504,6 +509,9 @@ impl AppView {
             stream_task: None,
             bottom_settle: None,
             composer_card: std::rc::Rc::new(std::cell::Cell::new(None)),
+            project_chip_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
+            model_chip_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
+            thinking_chip_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             grouping_button: std::rc::Rc::new(std::cell::Cell::new(None)),
             _input: input_subscription,
             _model_filter: model_filter_subscription,
