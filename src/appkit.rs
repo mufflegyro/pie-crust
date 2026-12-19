@@ -72,6 +72,48 @@ pub fn set_traffic_lights_visible(visible: bool) {
 /// must exist — a reported-but-removed file stays quiet instead of surfacing
 /// a system error dialog. Returns whether anything was opened.
 pub fn open_with_system(target: &str) -> bool {
+    if is_disk_image_path(target) {
+        return mount_disk_image(target);
+    }
+    open_via_workspace(target)
+}
+
+/// Whether a path names a disk image. `.dmg` is the one the transcript emits
+/// (a built package), with sparse images alongside it. URLs are never files.
+fn is_disk_image_path(target: &str) -> bool {
+    !target.contains("://")
+        && std::path::Path::new(target)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "dmg" | "sparseimage" | "sparsebundle"
+                )
+            })
+}
+
+/// Attach a disk image as a fresh volume. `NSWorkspace` silently does
+/// nothing when the path it is asked to open is already mounted (the normal
+/// case after clicking the same rebuilt DMG twice), while `hdiutil attach`
+/// mounts a new copy of the current file. Run off the UI thread so a large or
+/// checksummed image does not stall the click; `-autoopen` shows it in Finder.
+fn mount_disk_image(target: &str) -> bool {
+    if !std::path::Path::new(target).is_file() {
+        return false;
+    }
+    let target = target.to_string();
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("/usr/bin/hdiutil")
+            .args(["attach", "-autoopen", &target])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    });
+    true
+}
+
+fn open_via_workspace(target: &str) -> bool {
     // SAFETY: NSWorkspace and NSURL exist — GPUI runs on AppKit. Both are
     // messaged immediately and never stored.
     unsafe {
@@ -105,5 +147,20 @@ pub fn open_with_system(target: &str) -> bool {
         }
         let opened: bool = msg_send![workspace, openURL: url];
         opened
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_disk_image_path;
+
+    #[test]
+    fn disk_images_are_recognized_by_extension() {
+        assert!(is_disk_image_path("/tmp/pie-crust-0.1.2.dmg"));
+        assert!(is_disk_image_path("/tmp/Image.DMG"));
+        assert!(is_disk_image_path("dist/app.sparseimage"));
+        assert!(!is_disk_image_path("https://example.com/app.dmg"));
+        assert!(!is_disk_image_path("/tmp/notes.md"));
+        assert!(!is_disk_image_path("/tmp/dmg"));
     }
 }

@@ -3311,6 +3311,72 @@ mod tests {
     }
 
     #[gpui::test]
+    fn clicking_a_file_chip_records_its_resolved_target(cx: &mut gpui::TestAppContext) {
+        struct Host {
+            state: Entity<TranscriptState>,
+            focus: gpui::FocusHandle,
+            scroll: ScrollHandle,
+            rows: Vec<Row>,
+        }
+
+        impl Render for Host {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(1100.)).h(px(400.)).flex().child(view(
+                    &self.rows,
+                    &self.scroll,
+                    &self.state,
+                    None,
+                    None,
+                    &self.focus,
+                    false,
+                    &crate::theme::light(),
+                    cx,
+                ))
+            }
+        }
+
+        let text = "Built `dist/pie-crust-0.1.2.dmg`.";
+        let rows = vec![Row::Assistant {
+            text: text.to_string(),
+            blocks: crate::markdown::parse(text),
+            parsed: true,
+            streaming: false,
+            output_tokens: None,
+            duration_ms: None,
+            turn_ms: None,
+            timestamp_ms: None,
+        }];
+        let (host, cx) = cx.add_window_view(|_window, cx| Host {
+            state: cx.new(|_| TranscriptState::default()),
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            rows,
+        });
+        let state = host.read_with(cx, |host, _| host.state.clone());
+        state.update(cx, |state, _| {
+            state.set_link_base(Some(std::path::PathBuf::from("/proj")))
+        });
+        cx.run_until_parked();
+
+        let bounds = cx
+            .debug_bounds("mention-0-0")
+            .expect("the answer renders the dmg as a file chip");
+        let click = gpui::point(bounds.origin.x + px(8.), bounds.origin.y + px(9.));
+        cx.simulate_mouse_down(click, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(click, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            state.update(cx, |state, _| state.take_pending_open_file()),
+            Some("/proj/dist/pie-crust-0.1.2.dmg".to_string()),
+            "the chip click resolves against the chat's project folder"
+        );
+    }
+
+    #[gpui::test]
     fn an_attached_image_boxes_below_its_bubble(cx: &mut gpui::TestAppContext) {
         struct Host {
             state: Entity<TranscriptState>,
