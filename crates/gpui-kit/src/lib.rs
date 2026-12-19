@@ -15,6 +15,7 @@ pub mod motion;
 pub mod palette;
 pub mod selectable_text;
 pub mod shell;
+pub mod syntax;
 pub mod text_input;
 pub mod theme;
 pub mod transcript;

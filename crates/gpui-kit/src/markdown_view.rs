@@ -16,6 +16,7 @@ use gpui::{
 
 use crate::markdown::{Block, Span};
 use crate::selectable_text::{self, Geometry, SelectableText};
+use crate::syntax::{CodeHighlight, HighlightRun};
 use crate::theme::Theme;
 use crate::transcript_view::{TextSelection, TranscriptState};
 
@@ -117,16 +118,20 @@ impl TypeScale {
     }
 
     /// A heading's size by source level: H1 stands well clear of the
-    /// body (17 + 5 = 22px at answer scale — a +2 step was invisible in
-    /// practice), H2 a step over the base, H3 and deeper the base.
+    /// body (22px at answer scale), H2 a clear step over the base (19),
+    /// H3 one below the base (16), and H4–H6 settle just over body size
+    /// (15). The folded scale clamps at its body size so a heading never
+    /// shrinks under the prose it labels.
     fn heading_at(self, level: u8) -> gpui::Pixels {
+        let body = f32::from(self.font_size);
         let base = f32::from(self.heading_size);
-        px(base
-            + match level {
-                1 => 5.,
-                2 => 2.,
-                _ => 0.,
-            })
+        let size = match level {
+            1 => base + 5.,
+            2 => base + 2.,
+            3 => base - 1.,
+            _ => base - 2.,
+        };
+        px(size.max(body))
     }
 }
 
@@ -158,9 +163,9 @@ pub fn block<Host: 'static>(
             // an H1 announces a section, an H4 just labels a paragraph.
             let size = type_scale.heading_at(*level);
             let pt = match *level {
-                1 => px(18.),
-                2 => px(12.),
-                _ => px(8.),
+                1 => px(20.),
+                2 => px(14.),
+                _ => px(10.),
             };
             let mut row = div().w_full().flex().flex_col().pt(pt);
             if let Some(text) = rich_element(
@@ -176,52 +181,33 @@ pub fn block<Host: 'static>(
             }
             row
         }
-        Block::Code(code) => {
-            let runs = vec![TextRun {
-                len: code.len(),
-                font: font("Menlo"),
-                color: theme.text,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }];
-            let mut body = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .rounded(px(8.))
-                .bg(theme.surface_hover)
-                .p(px(10.))
-                .font_family("Menlo")
-                .text_size(type_scale.small_size)
-                .line_height(type_scale.line_height)
-                .text_color(theme.text);
-            body = body.child(selectable_or_plain(
-                code.clone(),
-                runs,
-                Vec::new(),
-                true,
-                type_scale.small(),
-                keys,
-                theme,
-                cx,
-            ));
-            body
-        }
+        Block::Code {
+            lang,
+            text,
+            closed,
+            highlight,
+        } => code_block(lang, text, *closed, highlight, theme, type_scale, keys, cx),
         Block::List(items) => {
-            let mut list = div().w_full().flex().flex_col().gap(px(5.));
+            let mut list = div().w_full().flex().flex_col().gap(px(8.));
             for item in items {
                 let mut row = div()
                     .w_full()
                     .flex()
                     .items_start()
                     .gap(px(8.))
-                    .pl(px(item.level as f32 * 16.));
+                    .pl(px(item.level as f32 * 18.));
+                let ordered = item.marker.ends_with('.');
                 row = row.child(
                     div()
-                        .w(px(16.))
+                        .w(px(22.))
                         .flex_shrink_0()
                         .text_size(type_scale.small_size)
+                        .line_height(type_scale.line_height)
+                        .font_weight(if ordered {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
                         .text_color(theme.text_muted)
                         .child(item.marker.clone()),
                 );
@@ -248,22 +234,21 @@ pub fn block<Host: 'static>(
         Block::Quote(paragraphs) => {
             let mut quote = div()
                 .w_full()
-                .border_l_2()
-                .border_color(theme.border)
-                .pl(px(10.))
                 .flex()
                 .flex_col()
-                .gap(px(6.));
+                .gap(px(6.))
+                .rounded_r(px(8.))
+                .border_l_3()
+                .border_color(theme.accent.opacity(0.55))
+                .bg(theme.accent.opacity(0.055))
+                .py(px(10.))
+                .pl(px(14.))
+                .pr(px(12.));
+            let quoted = color.opacity(0.86);
             for paragraph in paragraphs {
-                if let Some(text) = rich_element(
-                    paragraph,
-                    theme,
-                    theme.text_muted,
-                    false,
-                    type_scale.body(),
-                    keys,
-                    cx,
-                ) {
+                if let Some(text) =
+                    rich_element(paragraph, theme, quoted, false, type_scale.body(), keys, cx)
+                {
                     quote = quote.child(text);
                 }
             }
@@ -394,6 +379,124 @@ fn files_chips_styled<Host: 'static>(
         chips = chips.child(chip);
     }
     chips
+}
+
+/// A fenced or indented code block: a quiet card on the sidebar tint, with a
+/// slim header naming its language and size above the body. The body stays
+/// its own selectable block so a drag starts in the code without carrying the
+/// header along. Syntax colours arrive once the fence has closed and the
+/// block's own cache has resolved them for the current palette; an unclosed
+/// fence or unhighlightable language draws the plain Menlo run.
+#[allow(clippy::too_many_arguments)]
+fn code_block<Host: 'static>(
+    lang: &str,
+    code: &str,
+    closed: bool,
+    highlight: &CodeHighlight,
+    theme: &Theme,
+    type_scale: TypeScale,
+    keys: &SelectionKeys<'_>,
+    cx: &mut Context<Host>,
+) -> Div {
+    let label = if lang.is_empty() { "code" } else { lang };
+    let lines = code.lines().count();
+    let line_label = match lines {
+        0 => "empty".to_string(),
+        1 => "1 line".to_string(),
+        _ => format!("{lines} lines"),
+    };
+    let header = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(12.))
+        .py(px(6.))
+        .bg(theme.chrome)
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(px(11.))
+        .line_height(px(14.))
+        .child(
+            div()
+                .font_family("Menlo")
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text_muted)
+                .child(label.to_uppercase()),
+        )
+        .child(div().text_color(theme.text_muted).child(line_label));
+    let highlighted = closed
+        .then(|| highlight.get(theme, lang, code))
+        .flatten()
+        .filter(|runs| !runs.is_empty());
+    let runs = match highlighted {
+        Some(spans) => highlighted_runs(spans),
+        None => vec![TextRun {
+            len: code.len(),
+            font: font("Menlo"),
+            color: theme.text,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }],
+    };
+    let body = div()
+        .w_full()
+        .px(px(14.))
+        .py(px(11.))
+        .child(selectable_or_plain(
+            code.to_string(),
+            runs,
+            Vec::new(),
+            true,
+            type_scale.small(),
+            keys,
+            theme,
+            cx,
+        ));
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .rounded(px(10.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.sidebar)
+        .child(header)
+        .child(body)
+}
+
+/// The cached highlight spans as GPUI runs: Menlo, with the theme's bold,
+/// italic and underline flags carried across and its background ignored so
+/// the card's own tint stays behind the code.
+fn highlighted_runs(spans: &[HighlightRun]) -> Vec<TextRun> {
+    spans
+        .iter()
+        .map(|span| {
+            let mut face = font("Menlo");
+            face.weight = if span.bold {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            };
+            if span.italic {
+                face.style = FontStyle::Italic;
+            }
+            TextRun {
+                len: span.range.len(),
+                font: face,
+                color: span.color,
+                background_color: None,
+                underline: span.underline.then(|| UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(span.color),
+                    wavy: false,
+                }),
+                strikethrough: None,
+            }
+        })
+        .collect()
 }
 
 /// A single run of plain text (a prompt bubble, tool output) as one selectable
@@ -658,20 +761,24 @@ fn rich_runs(
         runs.push(TextRun {
             len: text.len() - start,
             font: face,
-            color,
+            color: if span.link.is_some() {
+                theme.link
+            } else {
+                color
+            },
             // Inline code's ground: a run's background paints at the
             // line's full height (there is no per-run padding in GPUI),
-            // so it can never be a tight pill — keep it a barely-there
-            // wash (0.15; 0.55 still read as a solid bar) and let the
-            // Menlo face carry the distinction.
+            // so it can never be a tight pill — a soft wash (the same
+            // tint as a highlighted row) with Menlo on top reads as code
+            // without striping the prose.
             background_color: if span.code {
-                Some(theme.surface_hover.opacity(0.15))
+                Some(theme.row_highlight)
             } else {
                 None
             },
             underline: span.link.as_ref().map(|_| UnderlineStyle {
                 thickness: px(1.),
-                color: None,
+                color: Some(theme.link.opacity(0.55)),
                 wavy: false,
             }),
             strikethrough: None,
@@ -711,15 +818,18 @@ fn table_view<Host: 'static>(
         .flex()
         .flex_col()
         .bg(theme.surface);
-    surface = surface.child(table_row(
-        headers, columns, true, true, theme, color, type_scale, keys, cx,
-    ));
+    surface = surface.child(
+        table_row(
+            headers, columns, true, true, theme, color, type_scale, keys, cx,
+        )
+        .bg(theme.sidebar),
+    );
     for (index, row) in rows.iter().enumerate() {
         let last = index + 1 == rows.len();
         let fill = if index.is_multiple_of(2) {
-            theme.sidebar
-        } else {
             theme.surface
+        } else {
+            theme.sidebar
         };
         surface = surface.child(
             table_row(
@@ -812,10 +922,12 @@ mod tests {
         let answer = TypeScale::answer();
         assert_eq!(f32::from(answer.heading_at(1)), 22.);
         assert_eq!(f32::from(answer.heading_at(2)), 19.);
-        assert_eq!(f32::from(answer.heading_at(3)), 17.);
-        assert_eq!(f32::from(answer.heading_at(6)), 17.);
+        assert_eq!(f32::from(answer.heading_at(3)), 16.);
+        assert_eq!(f32::from(answer.heading_at(6)), 15.);
         let folded = TypeScale::folded();
         assert_eq!(f32::from(folded.heading_at(1)), 18.);
+        assert_eq!(f32::from(folded.heading_at(2)), 15.);
+        assert_eq!(f32::from(folded.heading_at(3)), 13.);
         // Small text carries its own tighter leading (code blocks).
         assert_eq!(f32::from(answer.small().1), 13. * 1.45);
     }

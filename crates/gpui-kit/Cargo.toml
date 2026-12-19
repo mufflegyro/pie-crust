@@ -12,6 +12,8 @@ gpui = "=0.2.2"
 libc = "0.2"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 serde_json = "1"
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "dump-load", "regex-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1"
 
 [dev-dependencies]

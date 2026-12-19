@@ -31,6 +31,8 @@ pub struct Theme {
     pub inactive_button: Hsla,
     /// Cursor, selection, and primary actions.
     pub accent: Hsla,
+    /// Inline links in Markdown prose, held to body-text contrast.
+    pub link: Hsla,
     pub user_bubble: Hsla,
     pub user_bubble_text: Hsla,
     pub warning: Hsla,
@@ -61,6 +63,7 @@ pub fn light() -> Theme {
         text_placeholder: rgba(0x00000047).into(),
         inactive_button: rgb(0xd2d2d2).into(),
         accent: rgb(0x0a7aff).into(),
+        link: rgb(0x0066cc).into(),
         user_bubble: rgb(0xe7f3ff).into(),
         user_bubble_text: rgb(0x1d1d1f).into(),
         warning: rgb(0xb26b00).into(),
@@ -94,6 +97,7 @@ pub fn dark() -> Theme {
         text_placeholder: rgba(0xffffff73).into(),
         inactive_button: rgb(0x636367).into(),
         accent: rgb(0x0a84ff).into(),
+        link: rgb(0x4da3ff).into(),
         user_bubble: rgb(0x17324d).into(),
         user_bubble_text: rgb(0xf5f5f7).into(),
         warning: rgb(0xffa51f).into(),

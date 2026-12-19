@@ -13,8 +13,9 @@ the widgets and the palette.
 | `text_input` | Multi-line and single-line editor: IME, selection, clipboard, undo, macOS keys. |
 | `fuzzy` | Case-insensitive scoring and `rank`, best match first. |
 | `format` | Token counts, clock times, relative times. |
-| `markdown` | Pulldown-cmark subset → `Block`/`Span` (paragraphs, headings, code, lists, quotes, tables). |
-| `markdown_view` | GPUI rendering for those blocks, with drag selection. |
+| `markdown` | Pulldown-cmark subset → `Block`/`Span` (paragraphs, headings, code with fence language, lists, quotes, tables). |
+| `markdown_view` | GPUI rendering for those blocks, with drag selection and highlighted code cards. |
+| `syntax` | Syntect + two-face highlighting for fenced code: alias map, lazy load, per-block cache, size caps. |
 | `selectable_text` | A read-only text element that shapes runs and paints a selection. |
 | `transcript` | The row model any agent client shares: prompts, replies, thinking, tools, notices, tones. |
 | `transcript_view` | Renders rows as turns: activity folding, streaming, stats, selection and copy. |

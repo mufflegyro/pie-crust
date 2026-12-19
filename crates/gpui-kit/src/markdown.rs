@@ -9,7 +9,11 @@
 //! completes and, while it streams, on the host's flush cadence (throttled for
 //! long replies) — never per frame.
 
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use std::ops::Range;
+
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+
+use crate::syntax::CodeHighlight;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
@@ -40,7 +44,17 @@ pub enum Block {
         level: u8,
         spans: Vec<Span>,
     },
-    Code(String),
+    /// A fenced or indented code block. `lang` is the lowercased first word
+    /// of the fence info string, empty for indented blocks and bare fences.
+    /// `closed` is false for a fence still streaming without its closing line,
+    /// so the view keeps it plain until the fence completes. `highlight`
+    /// caches the resolved syntax runs with the block (see `crate::syntax`).
+    Code {
+        lang: String,
+        text: String,
+        closed: bool,
+        highlight: CodeHighlight,
+    },
     List(Vec<ListItem>),
     Quote(Vec<Vec<Span>>),
     Table {
@@ -55,10 +69,37 @@ pub enum Block {
 
 pub fn parse(source: &str) -> Vec<Block> {
     let mut builder = Builder::default();
-    for event in Parser::new_ext(source, Options::ENABLE_TABLES) {
-        builder.event(event);
+    for (event, range) in Parser::new_ext(source, Options::ENABLE_TABLES).into_offset_iter() {
+        builder.event(event, source, range);
     }
     builder.finish()
+}
+
+/// Whether a fenced code block's raw source (opening fence through the end
+/// of its item) actually carried a closing fence line. During streaming an
+/// unterminated fence is still a code block to pulldown-cmark, but the view
+/// must leave it plain until the closing fence arrives.
+fn fence_is_closed(raw: &str) -> bool {
+    let mut lines = raw.lines();
+    let Some(open) = lines.next() else {
+        return false;
+    };
+    let open = open.trim_start();
+    let Some(fence) = open.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+        return false;
+    };
+    let open_len = open.chars().take_while(|&c| c == fence).count();
+    if open_len < 3 {
+        return false;
+    }
+    // A closing fence is a separate line. `lines()` drops a trailing
+    // newline, so a block with only the opening line has no last line.
+    let Some(close) = lines.next_back() else {
+        return false;
+    };
+    let close = close.trim_start();
+    let close_len = close.chars().take_while(|&c| c == fence).count();
+    close_len >= open_len && close[close_len..].trim().is_empty()
 }
 
 #[derive(Default)]
@@ -75,6 +116,8 @@ struct Builder {
     italic: usize,
     in_image: bool,
     code_block: Option<String>,
+    code_lang: String,
+    code_fenced: bool,
     lists: Vec<ListState>,
     /// Items of the list currently being built, in document order.
     items: Vec<ListItem>,
@@ -231,10 +274,10 @@ pub fn leading_attachment_paths(text: &str) -> Vec<String> {
 }
 
 impl Builder {
-    fn event(&mut self, event: Event<'_>) {
+    fn event(&mut self, event: Event<'_>, source: &str, range: Range<usize>) {
         match event {
             Event::Start(tag) => self.start(tag),
-            Event::End(tag) => self.end(tag),
+            Event::End(tag) => self.end(tag, source, range),
             Event::Text(text) => {
                 if self.in_image {
                     return;
@@ -289,8 +332,20 @@ impl Builder {
                 }
             }
             Tag::Heading { .. } => {}
-            Tag::CodeBlock(_) => {
+            Tag::CodeBlock(kind) => {
                 self.code_block = Some(String::new());
+                let (lang, fenced) = match kind {
+                    CodeBlockKind::Fenced(info) => (
+                        info.split_whitespace()
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase(),
+                        true,
+                    ),
+                    CodeBlockKind::Indented => (String::new(), false),
+                };
+                self.code_lang = lang;
+                self.code_fenced = fenced;
             }
             Tag::List(start) => {
                 self.lists.push(ListState {
@@ -355,7 +410,7 @@ impl Builder {
         }
     }
 
-    fn end(&mut self, tag: TagEnd) {
+    fn end(&mut self, tag: TagEnd, source: &str, range: Range<usize>) {
         match tag {
             TagEnd::Paragraph => {
                 if self.table.is_some() {
@@ -399,7 +454,13 @@ impl Builder {
                             }
                         }
                     }
-                    self.blocks.push(Block::Code(code));
+                    let closed = !self.code_fenced || fence_is_closed(&source[range]);
+                    self.blocks.push(Block::Code {
+                        lang: std::mem::take(&mut self.code_lang),
+                        text: code,
+                        closed,
+                        highlight: CodeHighlight::default(),
+                    });
                 }
             }
             TagEnd::List(_) => {
@@ -804,7 +865,15 @@ mod tests {
                 spans: vec![Span::plain("Title")]
             }
         );
-        assert_eq!(blocks[1], Block::Code("fn main() {}".to_string()));
+        assert_eq!(
+            blocks[1],
+            Block::Code {
+                lang: "rust".to_string(),
+                text: "fn main() {}".to_string(),
+                closed: true,
+                highlight: CodeHighlight::default(),
+            }
+        );
         let blocks = parse("### Deep\n");
         assert_eq!(
             blocks[0],
@@ -871,7 +940,61 @@ mod tests {
     #[test]
     fn an_unclosed_fence_still_renders_as_code() {
         let blocks = parse("```\nnever closed");
-        assert_eq!(blocks, vec![Block::Code("never closed".to_string())]);
+        assert_eq!(
+            blocks,
+            vec![Block::Code {
+                lang: String::new(),
+                text: "never closed".to_string(),
+                closed: false,
+                highlight: CodeHighlight::default(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_fence_is_closed_only_after_its_closing_line_arrives() {
+        let open = parse("```rust\nfn main() {}");
+        let Block::Code { closed, .. } = &open[0] else {
+            panic!("expected code, got {open:?}");
+        };
+        assert!(!closed, "an unclosed streaming fence stays plain");
+
+        let closed = parse("```rust\nfn main() {}\n```");
+        let Block::Code {
+            closed: is_closed, ..
+        } = &closed[0]
+        else {
+            panic!("expected code");
+        };
+        assert!(is_closed, "the closing fence completes the block");
+
+        // Tilde fences and indented blocks complete too; a fence inside a
+        // still-open trailing block stays open.
+        let tilde = parse("~~~sh\necho hi\n~~~\n");
+        let Block::Code { closed, .. } = &tilde[0] else {
+            panic!("expected code");
+        };
+        assert!(closed);
+        let indented = parse("    indented\n");
+        let Block::Code { closed, .. } = &indented[0] else {
+            panic!("expected code");
+        };
+        assert!(closed);
+    }
+
+    #[test]
+    fn a_fence_language_is_its_first_lowercased_info_word() {
+        let blocks = parse("```Rust title=main\nfn main() {}\n```");
+        let Block::Code { lang, .. } = &blocks[0] else {
+            panic!("expected code, got {blocks:?}");
+        };
+        assert_eq!(lang, "rust");
+        // Indented and bare fences carry no language.
+        let blocks = parse("    indented\n");
+        let Block::Code { lang, .. } = &blocks[0] else {
+            panic!("expected code, got {blocks:?}");
+        };
+        assert!(lang.is_empty());
     }
 
     #[test]
