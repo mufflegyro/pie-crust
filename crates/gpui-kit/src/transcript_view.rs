@@ -342,10 +342,8 @@ impl VirtualRows {
         } else {
             children
         };
-        for ((fingerprint, bounds), built) in fingerprints
-            .iter()
-            .zip(unit_children)
-            .zip(built.iter())
+        for ((fingerprint, bounds), built) in
+            fingerprints.iter().zip(unit_children).zip(built.iter())
         {
             if *built {
                 self.heights
@@ -5280,7 +5278,9 @@ mod tests {
         // ~100x its text size (1.1 GB at 3000 turns / 12 MB). One frame now
         // builds at most the budget's worth of unmeasured units, nearest
         // the reader first, and reports that measuring is still in progress.
-        let rows: Vec<Row> = (0..200).map(|index| user(&format!("turn {index}"))).collect();
+        let rows: Vec<Row> = (0..200)
+            .map(|index| user(&format!("turn {index}")))
+            .collect();
         let units = units(&rows, false);
         let measured = VirtualRows::default();
 
@@ -5288,7 +5288,10 @@ mod tests {
         let state = TranscriptState::default();
         assert!(state.following());
         let (flags, measuring) = build_flags(&units, &rows, &state, &measured, 0., 240.);
-        assert!(measuring, "200 unmeasured units cannot measure in one frame");
+        assert!(
+            measuring,
+            "200 unmeasured units cannot measure in one frame"
+        );
         assert_eq!(
             flags.iter().filter(|build| **build).count(),
             UNMEASURED_BUILD_BUDGET,
