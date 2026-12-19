@@ -14,6 +14,7 @@ use gpui::{
     TextRun, UnderlineStyle, div, font, prelude::*, px,
 };
 
+use crate::assets::icon;
 use crate::markdown::{Block, Span};
 use crate::selectable_text::{self, Geometry, SelectableText};
 use crate::syntax::{CodeHighlight, HighlightRun};
@@ -381,12 +382,13 @@ fn files_chips_styled<Host: 'static>(
     chips
 }
 
-/// A fenced or indented code block: a quiet card on the sidebar tint, with a
-/// slim header naming its language and size above the body. The body stays
-/// its own selectable block so a drag starts in the code without carrying the
-/// header along. Syntax colours arrive once the fence has closed and the
-/// block's own cache has resolved them for the current palette; an unclosed
-/// fence or unhighlightable language draws the plain Menlo run.
+/// A fenced or indented code block: a quiet card on [`Theme::code_block`],
+/// with a slim header naming its language, size and a copy icon above the
+/// body. The body stays its own selectable block so a drag starts in the
+/// code without carrying the header along. Syntax colours arrive once the
+/// fence has closed and the block's own cache has resolved them for the
+/// current palette; an unclosed fence or unhighlightable language draws the
+/// plain Menlo run.
 #[allow(clippy::too_many_arguments)]
 fn code_block<Host: 'static>(
     lang: &str,
@@ -405,14 +407,57 @@ fn code_block<Host: 'static>(
         1 => "1 line".to_string(),
         _ => format!("{lines} lines"),
     };
+    // The header's copy control carries its own row-local key (never a
+    // selectable block's): the flash is per card, not per row, so two code
+    // blocks in one reply each answer their own click.
+    let copy_key = keys.key();
+    let row = keys.row;
+    let copied = keys
+        .state
+        .is_some_and(|state| state.read(cx).code_copied(row, copy_key));
+    let mut copy = div()
+        .id(SharedString::from(format!("code-copy-{row}-{copy_key}")))
+        .debug_selector(|| format!("code-copy-{row}-{copy_key}"))
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(20.))
+        .rounded(px(5.))
+        .cursor_pointer()
+        .hover(|style| style.bg(theme.surface_hover))
+        .child(if copied {
+            icon("checkmark-circle-01", 13., theme.accent).into_any_element()
+        } else {
+            icon("copy-01", 13., theme.text_placeholder).into_any_element()
+        });
+    if let Some(state) = keys.state {
+        let state = state.clone();
+        let text = code.to_string();
+        copy = copy.on_click(
+            cx.listener(move |_host, _: &gpui::ClickEvent, _window, cx| {
+                state.update(cx, |state, cx| {
+                    state.copy_code(row, copy_key, text.clone(), cx);
+                });
+            }),
+        );
+    } else {
+        // No transcript state to flash in (a read-only preview): copy
+        // straight to the clipboard.
+        let text = code.to_string();
+        copy = copy.on_click(
+            cx.listener(move |_host, _: &gpui::ClickEvent, _window, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+            }),
+        );
+    }
     let header = div()
         .w_full()
         .flex()
         .items_center()
         .justify_between()
-        .px(px(12.))
-        .py(px(6.))
-        .bg(theme.chrome)
+        .px(px(14.))
+        .py(px(8.))
+        .bg(theme.code_block)
         .border_b_1()
         .border_color(theme.border)
         .text_size(px(11.))
@@ -422,9 +467,16 @@ fn code_block<Host: 'static>(
                 .font_family("Menlo")
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_muted)
-                .child(label.to_uppercase()),
+                .child(label.to_string()),
         )
-        .child(div().text_color(theme.text_muted).child(line_label));
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().text_color(theme.text_muted).child(line_label))
+                .child(copy),
+        );
     let highlighted = closed
         .then(|| highlight.get(theme, lang, code))
         .flatten()
@@ -442,8 +494,8 @@ fn code_block<Host: 'static>(
     };
     let body = div()
         .w_full()
-        .px(px(14.))
-        .py(px(11.))
+        .px(px(16.))
+        .py(px(12.))
         .child(selectable_or_plain(
             code.to_string(),
             runs,
@@ -458,11 +510,11 @@ fn code_block<Host: 'static>(
         .w_full()
         .flex()
         .flex_col()
-        .rounded(px(10.))
+        .rounded(px(12.))
         .overflow_hidden()
         .border_1()
         .border_color(theme.border)
-        .bg(theme.sidebar)
+        .bg(theme.code_block)
         .child(header)
         .child(body)
 }
@@ -1044,6 +1096,66 @@ mod tests {
             "hello world".starts_with(&selected) && selected.len() >= 2,
             "unexpected selection {selected:?}"
         );
+    }
+
+    /// Regression: the code card's copy icon puts the block's text on the
+    /// clipboard (the fence markers and header excluded) and marks only that
+    /// card as copied.
+    #[gpui::test]
+    fn the_code_header_copy_icon_copies_the_block(cx: &mut gpui::TestAppContext) {
+        struct CodeHost {
+            state: Entity<TranscriptState>,
+            focus: gpui::FocusHandle,
+        }
+
+        impl Render for CodeHost {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let keys = SelectionKeys {
+                    state: Some(&self.state),
+                    row: 0,
+                    next: Cell::new(0),
+                    selection: None,
+                    block_texts: self.state.read(cx).block_texts(),
+                    focus: &self.focus,
+                };
+                let theme = crate::theme::light();
+                let blocks = parse("```ini\n[zram0]\nzram-size = min(ram, 8192)\n```");
+                div().w(px(420.)).p(px(20.)).child(block(
+                    &blocks[0],
+                    &theme,
+                    theme.text,
+                    TypeScale::answer(),
+                    &keys,
+                    cx,
+                ))
+            }
+        }
+
+        let (host, cx) = cx.add_window_view(|_window, cx| CodeHost {
+            state: cx.new(|_| TranscriptState::default()),
+            focus: cx.focus_handle(),
+        });
+        let state = host.read_with(cx, |host, _| host.state.clone());
+        cx.run_until_parked();
+
+        // The copy control is the code block's own key (0), taken before the
+        // body's selectable block.
+        let button = cx
+            .debug_bounds("code-copy-0-0")
+            .expect("the code header draws its copy icon");
+        let click = point(button.origin.x + px(10.), button.origin.y + px(10.));
+        cx.simulate_mouse_down(click, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(click, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("[zram0]\nzram-size = min(ram, 8192)"),
+            "the copy icon copies the fenced text, without the header or fences"
+        );
+        assert!(cx.update(|_window, cx| state.read(cx).code_copied(0, 0)));
     }
 
     struct SizedHost {

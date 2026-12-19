@@ -202,6 +202,9 @@ pub struct TranscriptState {
     activity_earlier: HashSet<String>,
     expanded_thoughts: HashSet<String>,
     copied: HashMap<usize, u64>,
+    /// The copied flash for fenced code blocks, keyed by `(row, block key)`
+    /// so each card answers its own copy click rather than the whole row.
+    code_copied: HashMap<(usize, u64), u64>,
     /// Generation of the transient "Copied" pill for a selection copy
     /// (⌘C or the right-click menu), which has no footer button to flash.
     selection_copied: Option<u64>,
@@ -512,6 +515,7 @@ impl TranscriptState {
         self.activity_earlier.clear();
         self.expanded_thoughts.clear();
         self.copied.clear();
+        self.code_copied.clear();
         self.selection_copied = None;
         self.context_menu = None;
         self.selection = None;
@@ -886,6 +890,38 @@ impl TranscriptState {
     /// Whether the "Copied" pill for a selection copy is showing.
     pub fn selection_copied(&self) -> bool {
         self.selection_copied.is_some()
+    }
+
+    /// Copies one fenced code block's text to the clipboard and flashes that
+    /// card's copy icon as a checkmark for `COPIED_MS`. The key is the
+    /// block's row-local header key, so two code blocks in one reply flash
+    /// independently.
+    pub fn copy_code(&mut self, row: usize, key: u64, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let generation = {
+            let generation = self.code_copied.entry((row, key)).or_insert(0);
+            *generation += 1;
+            *generation
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let timer = cx
+                .background_executor()
+                .timer(Duration::from_millis(COPIED_MS));
+            timer.await;
+            let _ = this.update(cx, |state, cx| {
+                if state.code_copied.get(&(row, key)) == Some(&generation) {
+                    state.code_copied.remove(&(row, key));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether a code block's copy icon is showing its copied checkmark.
+    pub fn code_copied(&self, row: usize, key: u64) -> bool {
+        self.code_copied.contains_key(&(row, key))
     }
 
     /// The open right-click menu, if any.
@@ -1846,8 +1882,11 @@ fn hash_row(row: &Row, hasher: &mut impl std::hash::Hasher) {
             4u8.hash(hasher);
             text.hash(hasher);
         }
-        Row::Notice { text, .. } => {
+        Row::Notice { tone, text } => {
             5u8.hash(hasher);
+            // The tone decides the layout (a callout card vs a quiet line),
+            // so a retoned notice must re-measure like a rewritten one.
+            tone.hash(hasher);
             text.hash(hasher);
         }
     }
@@ -2133,7 +2172,11 @@ fn row_view<Host: 'static>(
                 .id(SharedString::from(format!("prompt-bubble-{index}")))
                 .debug_selector(|| format!("prompt-bubble-{index}"))
                 .max_w(px(520.))
-                .rounded(px(12.))
+                // The speech-bubble shape of the reference: ~10 px on three
+                // corners, the bottom-right square (its corner inset profile
+                // is 0 px against the others' ~9.6 px).
+                .rounded(px(10.))
+                .rounded_br(px(0.))
                 .bg(theme.user_bubble)
                 .px(px(12.))
                 .py(px(9.))
@@ -2195,10 +2238,14 @@ fn row_view<Host: 'static>(
                 .group(group)
                 .flex()
                 .justify_end()
-                .items_start()
+                .items_center()
                 .gap(px(4.))
-                .child(bubble)
+                // The pencil slot leads the bubble rather than trailing it:
+                // the bubble's right edge has to line up with the answer
+                // column and the activity cards, which run to the column's
+                // edge.
                 .child(slot)
+                .child(bubble)
                 .into_any_element()
         }
         Row::Assistant {
@@ -2245,21 +2292,9 @@ fn row_view<Host: 'static>(
             // The text itself stays raw — a notice's line breaks must survive,
             // and the markdown renderer would fold them — but a reported file
             // path still boxes up below it, same as inside an answer.
-            let mut column = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .text_color(match tone {
-                    Tone::Info => theme.text_muted,
-                    Tone::Warning => theme.warning,
-                    Tone::Error => theme.error,
-                })
-                .child(text.clone());
+            let mut content = div().flex().flex_col().gap(px(4.)).child(text.clone());
             if let Some(crate::markdown::Block::Files(paths)) = crate::markdown::parse(text).pop() {
-                column = column.child(markdown_view::files_chips(
+                content = content.child(markdown_view::files_chips(
                     &paths,
                     index,
                     Some(ctx.state),
@@ -2267,7 +2302,51 @@ fn row_view<Host: 'static>(
                     ctx.cx,
                 ));
             }
-            column.into_any_element()
+            let tone_color = match tone {
+                Tone::Info => None,
+                Tone::Warning => Some(theme.warning),
+                Tone::Error => Some(theme.error),
+            };
+            match tone_color {
+                // A warning or error is a callout: a tone-tinted panel hung
+                // off a solid left bar, the alert glyph leading the message,
+                // and the words in the normal text colour — the tone rides
+                // on the frame so the message itself stays readable.
+                Some(color) => div()
+                    .w_full()
+                    .debug_selector(|| format!("notice-callout-{index}"))
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .rounded_r(px(8.))
+                    .border_l_3()
+                    .border_color(color)
+                    .bg(color.opacity(0.08))
+                    .py(px(10.))
+                    .pl(px(12.))
+                    .pr(px(14.))
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(theme.text)
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .child(icon("alert-01", 15., color)),
+                    )
+                    .child(content.flex_1().min_w(px(0.)))
+                    .into_any_element(),
+                // Info notices stay quiet lines of muted text.
+                None => div()
+                    .w_full()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(theme.text_muted)
+                    .child(content)
+                    .into_any_element(),
+            }
         }
     }
 }
@@ -5403,6 +5482,147 @@ mod tests {
             cache.height(11),
             None,
             "a spacer's placeholder height is not a measurement"
+        );
+    }
+
+    #[gpui::test]
+    fn warnings_and_errors_render_as_callouts(cx: &mut gpui::TestAppContext) {
+        struct Host {
+            state: Entity<TranscriptState>,
+            focus: gpui::FocusHandle,
+            scroll: ScrollHandle,
+            rows: Vec<Row>,
+        }
+
+        impl gpui::Render for Host {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(700.)).h(px(300.)).flex().flex_col().child(view(
+                    &self.rows,
+                    &self.scroll,
+                    &self.state,
+                    None,
+                    None,
+                    &self.focus,
+                    false,
+                    &crate::theme::light(),
+                    cx,
+                ))
+            }
+        }
+
+        let rows = vec![
+            Row::User {
+                text: "go".to_string(),
+                attachments: Vec::new(),
+                persisted: true,
+            },
+            Row::Notice {
+                tone: Tone::Warning,
+                text: "Retrying in 1.0s (attempt 1/3) — rate limited".to_string(),
+            },
+            Row::Notice {
+                tone: Tone::Error,
+                text: "prompt failed: boom".to_string(),
+            },
+            Row::Notice {
+                tone: Tone::Info,
+                text: "Cancelled".to_string(),
+            },
+        ];
+        let (_host, cx) = cx.add_window_view(|_window, cx| Host {
+            state: cx.new(|_| TranscriptState::default()),
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            rows,
+        });
+        cx.run_until_parked();
+
+        assert!(
+            cx.debug_bounds("notice-callout-1").is_some(),
+            "a warning notice draws the callout card"
+        );
+        assert!(
+            cx.debug_bounds("notice-callout-2").is_some(),
+            "an error notice draws the callout card"
+        );
+        assert!(
+            cx.debug_bounds("notice-callout-3").is_none(),
+            "an info notice stays a quiet line"
+        );
+    }
+
+    /// Regression: the prompt bubble's right edge lines up with the answer
+    /// column (and the activity cards), instead of being pushed in from the
+    /// column edge by the hover pencil's slot.
+    #[gpui::test]
+    fn the_prompt_bubble_aligns_with_the_answer_column(cx: &mut gpui::TestAppContext) {
+        struct Host {
+            state: Entity<TranscriptState>,
+            focus: gpui::FocusHandle,
+            scroll: ScrollHandle,
+            rows: Vec<Row>,
+        }
+
+        impl gpui::Render for Host {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(1100.)).h(px(400.)).flex().flex_col().child(view(
+                    &self.rows,
+                    &self.scroll,
+                    &self.state,
+                    None,
+                    None,
+                    &self.focus,
+                    false,
+                    &crate::theme::light(),
+                    cx,
+                ))
+            }
+        }
+
+        let answer = "the quick fox jumps";
+        let rows = vec![
+            Row::User {
+                text: "memory preserving addons for macbook 12".to_string(),
+                attachments: Vec::new(),
+                persisted: true,
+            },
+            Row::Assistant {
+                text: answer.to_string(),
+                blocks: crate::markdown::parse(answer),
+                parsed: true,
+                streaming: false,
+                output_tokens: None,
+                duration_ms: None,
+                turn_ms: None,
+                timestamp_ms: None,
+            },
+        ];
+        let (_host, cx) = cx.add_window_view(|_window, cx| Host {
+            state: cx.new(|_| TranscriptState::default()),
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            rows,
+        });
+        cx.run_until_parked();
+
+        let bubble = cx
+            .debug_bounds("prompt-bubble-0")
+            .expect("the prompt bubble is rendered");
+        let answer = cx
+            .debug_bounds("text-1-0")
+            .expect("the answer paragraph is rendered");
+        assert_eq!(
+            bubble.origin.x + bubble.size.width,
+            answer.origin.x + answer.size.width,
+            "the bubble's right edge lines up with the answer column"
         );
     }
 }

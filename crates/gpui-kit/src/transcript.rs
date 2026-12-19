@@ -9,7 +9,7 @@ use crate::markdown::Block;
 const TOOL_OUTPUT_LINES: usize = 20;
 const DETAIL_CHARS: usize = 90;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tone {
     Info,
     Warning,

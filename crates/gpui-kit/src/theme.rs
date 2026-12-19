@@ -17,6 +17,11 @@ pub struct Theme {
     pub sidebar: Hsla,
     /// The composer box and popovers.
     pub surface: Hsla,
+    /// Fenced code blocks: the card's ground, header strip included.
+    /// White in light mode so the card reads as a hairline-outlined sheet
+    /// on the pane instead of a grey slab; dark mode lifts it a step like
+    /// the other raised surfaces.
+    pub code_block: Hsla,
     pub surface_hover: Hsla,
     /// The selected session row.
     pub row_highlight: Hsla,
@@ -54,6 +59,7 @@ pub fn light() -> Theme {
         chrome: rgb(0xf2f2f2).into(),
         sidebar: rgb(0xf7f7f7).into(),
         surface: rgb(0xffffff).into(),
+        code_block: rgb(0xffffff).into(),
         surface_hover: rgb(0xefefef).into(),
         row_highlight: rgba(0x0000000e).into(),
         rail_selection: rgb(0xe5e5e5).into(),
@@ -88,6 +94,7 @@ pub fn dark() -> Theme {
         chrome: rgb(0x232325).into(),
         sidebar: rgb(0x252527).into(),
         surface: rgb(0x28282a).into(),
+        code_block: rgb(0x28282a).into(),
         surface_hover: rgb(0x323234).into(),
         row_highlight: rgba(0xffffff14).into(),
         rail_selection: rgb(0x3a3a3c).into(),
