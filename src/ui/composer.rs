@@ -661,8 +661,23 @@ impl AppView {
     /// Messages pi is holding for the running turn, shown above the composer.
     /// The attached files, one chip each: the file's name, its folder kept
     /// muted so a same-named file elsewhere is still tellable, and an ×.
-    fn attachment_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let mut strip = div().flex().flex_wrap().gap(px(6.)).pb(px(2.));
+    /// The files riding the next prompt, above the card: one row that
+    /// scrolls sideways, never wraps. A wrapping row in this column was
+    /// measured at a stale width and its height went stale with it — the
+    /// third chip pushed the card past the window's bottom edge — while a
+    /// single row keeps the composer's height fixed however many files
+    /// pile up. (A vertical wheel scrolls it: gpui maps the wheel to the
+    /// only scrollable axis.)
+    fn attachment_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let mut strip = div()
+            .id("attachment-strip")
+            .w_full()
+            .min_w(px(0.))
+            .flex()
+            .flex_row()
+            .gap(px(6.))
+            .pb(px(2.))
+            .overflow_x_scroll();
         for (index, path) in self.attachments.iter().enumerate() {
             // Only the name is drawn: it is the part that identifies the file,
             // and a full path truncates the name itself into illegibility.
@@ -672,7 +687,7 @@ impl AppView {
                 .unwrap_or_else(|| path.display().to_string());
             let mut chip = div()
                 .id(SharedString::from(format!("attach-{index}")))
-                .min_w(px(0.))
+                .flex_none()
                 .max_w(px(320.))
                 .flex()
                 .items_center()
