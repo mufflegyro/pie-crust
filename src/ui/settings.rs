@@ -7,7 +7,7 @@
 
 use gpui::{
     ClickEvent, Context, Div, IntoElement, MouseButton, ParentElement, SharedString, Styled,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*, px, relative,
 };
 
 use crate::ShowSettings;
@@ -144,10 +144,17 @@ impl AppView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        // A fixed panel: swapping pages must not resize the modal page by
+        // page. 800×600 holds every page (the tallest, Extensions with its
+        // 380 px list, measures ~555); the relative caps keep it inside the
+        // 900×600 minimum window.
         let panel = div()
             .id("settings-panel")
             .flex()
-            .w(px(720.))
+            .w(px(800.))
+            .h(px(600.))
+            .max_w(relative(0.96))
+            .max_h(relative(0.96))
             .rounded(px(12.))
             .bg(theme.surface)
             .border_1()
@@ -244,13 +251,26 @@ impl AppView {
         div()
             .flex_1()
             .min_w(px(0.))
+            .min_h(px(0.))
             .flex()
             .flex_col()
             .gap(px(16.))
             .px(px(22.))
             .py(px(18.))
             .child(title)
-            .child(rows)
+            // The fixed panel leaves rows their own scroller: a page taller
+            // than the panel scrolls beneath the title instead of spilling
+            // out of the rounded corner.
+            .child(
+                div()
+                    .id("settings-page")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .child(rows),
+            )
     }
 
     /// General: how it looks, and where the workspace is.
