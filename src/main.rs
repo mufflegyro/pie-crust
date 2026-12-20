@@ -100,11 +100,21 @@ fn main() {
             KeyBinding::new("escape", ClosePicker, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
+
+        // The harness overrides apply before prewarm, so the warmed child
+        // is the same wrapped/unwrapped pi a chat will spawn.
+        let settings = storage::load();
+        discovery::set_pi_override(
+            settings
+                .pi_executable
+                .as_ref()
+                .map(std::path::PathBuf::from),
+        );
+        discovery::set_nono_profile(settings.nono_profile.clone());
         discovery::prewarm();
 
         // Reduce motion: the system's answer first, then the app's own
         // override from settings — the gate every animation consults.
-        let settings = storage::load();
         gpui_kit::motion::note_system_reduce(appkit::system_reduce_motion());
         gpui_kit::motion::set_override(settings.reduce_motion);
         open_main_window(cx);

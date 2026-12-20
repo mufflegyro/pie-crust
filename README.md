@@ -71,6 +71,14 @@ when it changed, or a preview when it did not.
 - **Light**, **Dark** or **System** appearance, plus **Reduce motion**.
 - Harness switches: the Command Code adapter, `CMD_ZDR=1` for every `cmd`
 turn, and a `pi` executable override.
+- **nono sandbox profile**: runs pi chats (not `pi --version`, package
+commands, or Command Code turns) through
+`nono run --profile <profile> --allow-cwd -- pi …`, so the agent
+and its tools run kernel-sandboxed under that nono profile (e.g.
+`nolabs-ai/pi`); nono's banner and exit summary ride stderr into
+diagnostics, keeping the transcript clean (Settings → Diagnostics shows
+the active profile). Blank is off; a profile set with no `nono` binary found
+refuses to start pi rather than running it unsandboxed.
 - Diagnostics: app version, GPUI pin, probed `pi`/`cmd` versions and the app
 support path.
 

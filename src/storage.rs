@@ -226,6 +226,14 @@ pub struct Settings {
     /// Where to find `pi`: the settings screen's equivalent of
     /// PI_EXECUTABLE. An explicitly set PI_EXECUTABLE still wins.
     pub pi_executable: Option<String>,
+    /// Run pi chats inside a nono sandbox under this profile (for example
+    /// `nolabs-ai/pi`): `None` is off, and a chat refuses to start when a
+    /// profile is set but no `nono` executable is found, rather than
+    /// silently running pi unsandboxed. Only pi's long-lived RPC chats are
+    /// wrapped — `pi --version` and package commands run directly, and
+    /// Command Code turns are never sandboxed by this setting.
+    #[serde(default)]
+    pub nono_profile: Option<String>,
     /// Zero data retention for Command Code: sets `CMD_ZDR=1` on each `cmd`
     /// turn. Command Code only — pi's requests are not affected.
     pub command_code_zdr: bool,
@@ -332,6 +340,22 @@ pub fn mark_is_current(mark: &ReviewedMark, status: char, size: u64, mtime_ms: u
         && mark.mtime_ms == mtime_ms
 }
 
+/// A nono profile name as one argv token: trimmed, with no whitespace or
+/// control characters, and never starting with `-` (which nono would read
+/// as its own flag rather than the profile value). Anything else — above
+/// all, the empty string — normalizes to `None`, meaning no sandbox.
+pub fn normalize_nono_profile(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 256
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -346,6 +370,7 @@ impl Default for Settings {
             last_model: None,
             theme_mode: ThemeMode::System,
             pi_executable: None,
+            nono_profile: None,
             command_code_zdr: false,
             command_code_plan: "individual-go".to_string(),
             hidden_projects: Vec::new(),
@@ -951,6 +976,7 @@ mod tests {
             }),
             sidebar_width: Some(280.0),
             pi_executable: Some("/opt/homebrew/bin/pi".to_string()),
+            nono_profile: Some("nolabs-ai/pi".to_string()),
             command_code_zdr: true,
             chosen_thinking: HashMap::from([("opencode-go/glm-x".to_string(), "low".to_string())]),
             ..Settings::default()
@@ -963,6 +989,7 @@ mod tests {
         assert_eq!(loaded.window, settings.window);
         assert_eq!(loaded.sidebar_width, Some(280.0));
         assert_eq!(loaded.pi_executable, settings.pi_executable);
+        assert_eq!(loaded.nono_profile, settings.nono_profile);
         assert!(loaded.command_code_zdr);
         assert_eq!(
             loaded.chosen_thinking_for("opencode-go", "glm-x"),
@@ -974,6 +1001,24 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&root).expect("remove fixture");
+    }
+
+    #[test]
+    fn nono_profile_names_normalize_to_one_argv_token() {
+        assert_eq!(normalize_nono_profile(""), None);
+        assert_eq!(normalize_nono_profile("   "), None);
+        assert_eq!(
+            normalize_nono_profile("  nolabs-ai/pi  "),
+            Some("nolabs-ai/pi".to_string())
+        );
+        assert_eq!(
+            normalize_nono_profile("pi-local"),
+            Some("pi-local".to_string())
+        );
+        // Whitespace would split the profile into extra arguments, and a
+        // leading dash would be read as nono's own flag: both are off.
+        assert_eq!(normalize_nono_profile("nolabs-ai/pi --rollback"), None);
+        assert_eq!(normalize_nono_profile("--profile"), None);
     }
 
     #[test]

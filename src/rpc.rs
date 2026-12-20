@@ -4,9 +4,13 @@
 //! Stderr is diagnostics only: it never affects the stream, and the last lines
 //! are handed over when the child exits.
 
+use std::ffi::OsString;
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
+
+#[cfg(unix)]
+use std::os::unix::process::CommandExt as _;
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -29,6 +33,12 @@ pub enum RpcMessage {
     Record(Value),
     /// A line that was not valid JSON; reported, never fatal.
     Malformed(String),
+    /// One stderr line from the child, forwarded live. Only sandboxed
+    /// chats opt in: nono's banner and summaries ride stderr, and the app
+    /// collects them as diagnostics (the transcript stays clean).
+    /// Unscreened pi stderr keeps the buffered-tail-only behaviour (see
+    /// `Exited`).
+    Stderr(String),
     /// stdout closed, which means the child is gone.
     Exited { stderr_tail: String },
 }
@@ -114,14 +124,37 @@ impl JsonlDecoder {
 pub struct PiProcess {
     commands: Option<std_mpsc::Sender<String>>,
     child: Option<Child>,
+    /// Kill the child's whole process group instead of only the direct
+    /// child. Set for sandboxed chats, whose direct child is nono's
+    /// supervisor: killing only it would orphan the sandboxed pi.
+    group_kill: bool,
     /// A handle on this child's record stream, so another backend serving the
     /// same chat can emit records the app already knows how to render.
     records: mpsc::Sender<RpcMessage>,
 }
 
 impl PiProcess {
-    pub(crate) fn spawn(
+    #[cfg(test)]
+    pub(crate) fn spawn(command: Command) -> std::io::Result<(Self, mpsc::Receiver<RpcMessage>)> {
+        Self::spawn_inner(command, false, false)
+    }
+
+    /// Spawns like the plain test-only `spawn`, but termination can kill
+    /// the child's whole process group (see the `group_kill` field), and
+    /// stderr lines can be forwarded live (sandboxed chats: nono's
+    /// banner/summary rides stderr and is collected as diagnostics).
+    pub(crate) fn spawn_grouped(
+        command: Command,
+        group_kill: bool,
+        stderr_diagnostics: bool,
+    ) -> std::io::Result<(Self, mpsc::Receiver<RpcMessage>)> {
+        Self::spawn_inner(command, group_kill, stderr_diagnostics)
+    }
+
+    fn spawn_inner(
         mut command: Command,
+        group_kill: bool,
+        stderr_diagnostics: bool,
     ) -> std::io::Result<(Self, mpsc::Receiver<RpcMessage>)> {
         let mut child = command
             .stdin(Stdio::piped())
@@ -145,8 +178,9 @@ impl PiProcess {
         let (stderr_done, stderr_finished) = std_mpsc::channel::<()>();
         thread::spawn({
             let stderr_tail = stderr_tail.clone();
+            let diagnostics = stderr_diagnostics.then(|| sender.clone());
             move || {
-                collect_stderr(stderr, stderr_tail);
+                collect_stderr(stderr, stderr_tail, diagnostics);
                 let _ = stderr_done.send(());
             }
         });
@@ -156,6 +190,7 @@ impl PiProcess {
             Self {
                 commands: Some(commands),
                 child: Some(child),
+                group_kill,
                 records,
             },
             receiver,
@@ -196,7 +231,7 @@ impl PiProcess {
     pub fn terminate(&mut self) {
         self.commands.take();
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
+            kill_child(&mut child, self.group_kill);
             let _ = child.wait();
         }
     }
@@ -205,7 +240,7 @@ impl PiProcess {
     pub fn shutdown(&mut self) {
         self.commands.take();
         if let Some(child) = self.child.take() {
-            reap_gracefully(child);
+            reap_gracefully(child, self.group_kill);
         }
     }
 
@@ -222,14 +257,24 @@ impl PiProcess {
         match child.try_wait() {
             Ok(Some(_)) => {}
             _ => {
-                thread::spawn(move || reap_gracefully(child));
+                let group_kill = self.group_kill;
+                thread::spawn(move || reap_gracefully(child, group_kill));
             }
         }
     }
 }
 
+/// Kills the child — its whole process group when `group_kill` is set,
+/// falling back to the direct child when the group is already gone.
+fn kill_child(child: &mut Child, group_kill: bool) {
+    let grouped = group_kill && crate::discovery::signal_process_group(child.id(), libc::SIGKILL);
+    if !grouped {
+        let _ = child.kill();
+    }
+}
+
 /// Waits up to `SHUTDOWN_GRACE` for the child to exit, then kills it.
-fn reap_gracefully(mut child: Child) {
+fn reap_gracefully(mut child: Child, group_kill: bool) {
     let deadline = Instant::now() + SHUTDOWN_GRACE;
     loop {
         match child.try_wait() {
@@ -243,7 +288,7 @@ fn reap_gracefully(mut child: Child) {
         thread::sleep(Duration::from_millis(25));
     }
 
-    let _ = child.kill();
+    kill_child(&mut child, group_kill);
     let _ = child.wait();
 }
 
@@ -267,20 +312,45 @@ pub fn spawn_pi(
     project: &Path,
     session: Option<&Path>,
     trusted: bool,
+    nono_profile: Option<&str>,
 ) -> std::io::Result<(PiProcess, mpsc::Receiver<RpcMessage>)> {
-    let mut command = Command::new(executable);
+    // Fail closed: a set profile whose nono cannot be found refuses the
+    // chat instead of quietly running pi outside the sandbox.
+    let nono = match nono_profile {
+        Some(_) => Some(crate::discovery::find_nono().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "a nono profile is set but the nono executable was not found; \
+                 install nono or clear the profile in Settings",
+            )
+        })?),
+        None => None,
+    };
+    let mut args: Vec<OsString> = vec![
+        "--mode".into(),
+        "rpc".into(),
+        if trusted { "--approve" } else { "--no-approve" }.into(),
+    ];
+    if let Some(session) = session {
+        args.push("--session".into());
+        args.push(session.as_os_str().to_os_string());
+    }
+    let mut command =
+        crate::discovery::pi_command(executable, nono.as_deref(), nono_profile, &args);
     command
-        .arg("--mode")
-        .arg("rpc")
-        .arg(if trusted { "--approve" } else { "--no-approve" })
         .current_dir(project)
         .env("TERM", "dumb")
         .env("NO_COLOR", "1");
     crate::discovery::inherit_login_path(&mut command);
-    if let Some(session) = session {
-        command.arg("--session").arg(session);
+    if nono_profile.is_some() {
+        // Own process group, so terminate/shutdown reach the sandboxed pi
+        // through its nono supervisor instead of orphaning it.
+        #[cfg(unix)]
+        command.process_group(0);
     }
-    PiProcess::spawn(command)
+    // Grouped kills and live stderr diagnostics come together: both exist
+    // because the direct child is nono's supervisor, not pi itself.
+    PiProcess::spawn_grouped(command, nono_profile.is_some(), nono_profile.is_some())
 }
 
 fn write_commands(mut stdin: ChildStdin, commands: std_mpsc::Receiver<String>) {
@@ -296,8 +366,16 @@ fn write_commands(mut stdin: ChildStdin, commands: std_mpsc::Receiver<String>) {
     }
 }
 
-/// Keeps the last stderr lines available for an exit report.
-fn collect_stderr(stderr: impl Read, shared: Arc<Mutex<String>>) {
+/// Keeps the last stderr lines available for an exit report and, when
+/// `diagnostics` is given (sandboxed chats), forwards each non-empty line
+/// live so nono's banner/summary reaches the app's diagnostics. A dropped
+/// receiver (session switch) only stops the forwarding, never the
+/// buffering the exit report still needs.
+fn collect_stderr(
+    stderr: impl Read,
+    shared: Arc<Mutex<String>>,
+    mut diagnostics: Option<mpsc::Sender<RpcMessage>>,
+) {
     let mut reader = std::io::BufReader::new(stderr);
     let mut lines: Vec<String> = Vec::new();
     let mut line = String::new();
@@ -312,6 +390,13 @@ fn collect_stderr(stderr: impl Read, shared: Arc<Mutex<String>>) {
                 }
                 if let Ok(mut tail) = shared.lock() {
                     *tail = lines.join("\n");
+                }
+                if let Some(sender) = diagnostics.as_mut()
+                    && !lines.is_empty()
+                {
+                    let _ = futures::executor::block_on(sender.send(RpcMessage::Stderr(
+                        lines.last().cloned().unwrap_or_default(),
+                    )));
                 }
             }
             Err(_) => break,
@@ -394,6 +479,153 @@ mod tests {
             started.elapsed() < Duration::from_secs(2),
             "terminate is the session-switch path and must not wait out the shutdown grace"
         );
+    }
+
+    #[test]
+    fn terminate_kills_a_sandboxed_children_whole_process_group() {
+        // Regression: with a nono profile set, the direct child is the
+        // supervisor and pi (plus its tools) are descendants. terminate()
+        // must reach the grandchild, not orphan it holding the session.
+        // No thread-id suffix: parentheses in the path would be shell
+        // syntax errors in the redirection below.
+        let root =
+            std::env::temp_dir().join(format!("pie-crust-group-kill-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("create fixture");
+        let pid_file = root.join("grandchild.pid");
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                &format!("sleep 30 & echo $! > {}; wait", pid_file.display()),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        command.process_group(0);
+        let (mut process, _receiver) =
+            PiProcess::spawn_grouped(command, true, false).expect("spawn the supervisor");
+
+        let grandchild: i32 = {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&pid_file)
+                    && let Ok(pid) = text.trim().parse::<i32>()
+                {
+                    break pid;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the grandchild never reported its pid"
+                );
+                thread::sleep(Duration::from_millis(25));
+            }
+        };
+        let alive = |pid: i32| {
+            // SAFETY: signal 0 only probes existence; no memory is touched.
+            unsafe { libc::kill(pid, 0) == 0 }
+        };
+        assert!(alive(grandchild), "grandchild should be running");
+
+        process.terminate();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while alive(grandchild) {
+            assert!(
+                Instant::now() < deadline,
+                "terminate orphaned the grandchild (pid {grandchild})"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        std::fs::remove_dir_all(&root).expect("remove fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sandboxed_spawn_runs_pi_through_the_resolved_nono() {
+        use futures::StreamExt as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // Composed path: profile set -> NONO_EXECUTABLE resolves -> the
+        // argv is `nono --silent run --profile … -- <pi> --mode rpc …` ->
+        // pi's JSONL still reaches the receiver. The stand-in nono records
+        // its argv and execs whatever follows `--`, like the real one.
+        let root =
+            std::env::temp_dir().join(format!("pie-crust-sandbox-spawn-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("create fixture");
+        let argv_file = root.join("nono-argv.txt");
+        let fake_nono = root.join("fake-nono");
+        std::fs::write(
+            &fake_nono,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nprintf '%s\\n' 'fake banner' >&2; exec \"$@\"\n",
+                argv_file.display()
+            ),
+        )
+        .expect("write fake nono");
+        std::fs::set_permissions(&fake_nono, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake nono executable");
+        let fake_pi = root.join("fake-pi");
+        std::fs::write(
+            &fake_pi,
+            "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"ready\"}'\nwhile IFS= read -r line; do printf '%s\\n' '{\"type\":\"echo\"}'; done\n",
+        )
+        .expect("write fake pi");
+        std::fs::set_permissions(&fake_pi, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake pi executable");
+
+        // SAFETY: no other test reads NONO_EXECUTABLE (unsandboxed spawns
+        // never resolve it), and the value is removed before returning.
+        unsafe { std::env::set_var("NONO_EXECUTABLE", &fake_nono) };
+        let spawned = spawn_pi(&fake_pi, &root, None, false, Some("nolabs-ai/pi"));
+        let (process, mut receiver) = match spawned {
+            Ok(pair) => pair,
+            Err(error) => {
+                unsafe { std::env::remove_var("NONO_EXECUTABLE") };
+                panic!("spawn through fake nono: {error}");
+            }
+        };
+        process
+            .send(serde_json::json!({ "type": "prompt", "message": "hi" }))
+            .expect("write a prompt");
+        drop(process);
+        unsafe { std::env::remove_var("NONO_EXECUTABLE") };
+
+        let mut saw_echo = false;
+        let mut saw_banner = false;
+        while let Some(message) = futures::executor::block_on(receiver.next()) {
+            match message {
+                RpcMessage::Record(value)
+                    if value.get("type").and_then(|t| t.as_str()) == Some("echo") =>
+                {
+                    saw_echo = true;
+                }
+                // The wrapper's stderr (where the real nono puts its
+                // banner) is forwarded live for sandboxed chats.
+                RpcMessage::Stderr(line) if line == "fake banner" => {
+                    saw_banner = true;
+                }
+                RpcMessage::Exited { .. } => break,
+                _ => {}
+            }
+        }
+        assert!(saw_echo, "pi's reply should arrive through the wrapper");
+        assert!(
+            saw_banner,
+            "the wrapper's stderr banner should be forwarded"
+        );
+
+        let argv = std::fs::read_to_string(&argv_file).expect("fake nono recorded its argv");
+        let expected = ["run", "--profile", "nolabs-ai/pi", "--allow-cwd", "--"];
+        let lines: Vec<&str> = argv.lines().collect();
+        assert_eq!(&lines[..expected.len()], expected);
+        let fake_pi_arg = fake_pi.display().to_string();
+        assert_eq!(lines[expected.len()], fake_pi_arg.as_str());
+        assert_eq!(
+            &lines[expected.len() + 1..],
+            ["--mode", "rpc", "--no-approve"]
+        );
+        std::fs::remove_dir_all(&root).expect("remove fixture");
     }
 
     #[test]
@@ -503,6 +735,7 @@ mod tests {
             match message {
                 RpcMessage::Record(value) => transcript.apply(protocol::decode(value)),
                 RpcMessage::Malformed(_) => malformed += 1,
+                RpcMessage::Stderr(_) => {}
                 RpcMessage::Exited { .. } => {
                     exited = true;
                     break;

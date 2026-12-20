@@ -162,6 +162,10 @@ fn trace_kind(message: &RpcMessage) -> Option<(String, String)> {
             "malformed".to_string(),
             line.chars().take(60).collect::<String>(),
         )),
+        RpcMessage::Stderr(line) => Some((
+            "stderr".to_string(),
+            line.chars().take(60).collect::<String>(),
+        )),
         RpcMessage::Exited { .. } => Some(("exited".to_string(), String::new())),
     }
 }
@@ -387,8 +391,12 @@ impl AppState {
     }
 
     /// The status line pi's footer would draw: every extension status keyed
-    /// in order, cleaned for painting, joined on one line. `None` when no
-    /// extension reports one — the composer then shows no line.
+    /// in order, cleaned for painting, joined on one line.
+    ///
+    /// The nono extension's own report (\"nono sandbox\", sent only inside a
+    /// nono sandbox) is normalised to `Nono: On`; when the extension reports
+    /// nothing the line carries `Nono: Off` instead, so a pi chat always
+    /// shows the sandbox state at a glance.
     ///
     /// Pi chats only: a Command Code chat still runs a pi child for its
     /// model catalog, and that child's extensions (the OpenCode quota
@@ -401,18 +409,24 @@ impl AppState {
         if self.backend != Backend::Pi || self.command_code_model_pending() {
             return None;
         }
-        let mut entries: Vec<(&String, &String)> = self.extension_statuses.iter().collect();
-        entries.sort_by_key(|(key, _)| *key);
-        let parts: Vec<String> = entries
-            .iter()
-            .filter_map(|(_, text)| {
+        let mut entries: Vec<(String, String)> = Vec::new();
+        let mut nono_reported = false;
+        for (key, text) in &self.extension_statuses {
+            if key.eq_ignore_ascii_case("nono") {
+                nono_reported = true;
+                entries.push((key.clone(), "Nono: On".to_string()));
+            } else {
                 let text = clean_status_text(text);
-                (!text.is_empty()).then_some(text)
-            })
-            .collect();
-        if parts.is_empty() {
-            return None;
+                if !text.is_empty() {
+                    entries.push((key.clone(), text));
+                }
+            }
         }
+        if !nono_reported {
+            entries.push(("nono".to_string(), "Nono: Off".to_string()));
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let parts: Vec<&str> = entries.iter().map(|(_, text)| text.as_str()).collect();
         Some(parts.join(" "))
     }
 
@@ -838,8 +852,18 @@ impl AppState {
         let command_code_session = file.is_some_and(command_code::is_session_path);
         let pi_session = if command_code_session { None } else { file };
         let trusted = discovery::trust_decision(&project).unwrap_or(false);
-        let (process, receiver) = rpc::spawn_pi(&executable, &project, pi_session, trusted)
-            .map_err(|error| format!("Could not start pi: {error}"))?;
+        // The nono profile comes from the live setting override, so a
+        // Settings change applies to the next chat without a relaunch. A
+        // Command Code chat's catalog pi is wrapped too; cmd turns are not.
+        let nono_profile = discovery::nono_profile();
+        let (process, receiver) = rpc::spawn_pi(
+            &executable,
+            &project,
+            pi_session,
+            trusted,
+            nono_profile.as_deref(),
+        )
+        .map_err(|error| format!("Could not start pi: {error}"))?;
 
         self.session_generation = self.session_generation.wrapping_add(1);
         // Records from this spawn route here until the next switch or spawn.
@@ -2014,6 +2038,9 @@ impl AppState {
                 false
             }
             RpcMessage::Malformed(_) => false,
+            // A hidden chat's sandboxed stderr (nono's banner) has no
+            // visible home; dropping it matches Malformed above.
+            RpcMessage::Stderr(_) => false,
             RpcMessage::Exited { .. } => {
                 // The child is gone either way; its turn cannot continue.
                 self.finish_hidden_turn(id, false);
@@ -2441,6 +2468,15 @@ impl AppState {
             }
             RpcMessage::Malformed(line) => {
                 self.push_diagnostic(format!("malformed record: {line}"));
+                true
+            }
+            RpcMessage::Stderr(line) => {
+                // Sandboxed chats forward the child's stderr live — this
+                // is where nono's banner, capabilities and exit summary
+                // land. Collected as diagnostics like every other stderr
+                // detail: the transcript stays clean, and the one line a
+                // reader needs (the exit reason) still surfaces on exit.
+                self.push_diagnostic(line);
                 true
             }
             RpcMessage::Exited { stderr_tail } => {
@@ -5490,8 +5526,8 @@ mod tests {
     fn the_status_line_mirrors_pis_footer() {
         let mut state = AppState::new(Settings::default(), PathBuf::from("/nonexistent/sessions"));
 
-        // No extension reports a status: no line.
-        assert_eq!(state.status_line(), None);
+        // No extension reports a status: the line is just the sandbox state.
+        assert_eq!(state.status_line(), Some("Nono: Off".to_string()));
 
         // Statuses arrive keyed — pi's footer keys them in order on one line,
         // and the DeepSeek-style colour codes are dropped for painting.
@@ -5509,7 +5545,7 @@ mod tests {
         })));
         assert_eq!(
             state.status_line(),
-            Some("Usage 🦙 Monthly 10% 20d TPS: 12".to_string())
+            Some("Nono: Off Usage 🦙 Monthly 10% 20d TPS: 12".to_string())
         );
 
         // A null text clears one key and leaves the others alone.
@@ -5519,7 +5555,31 @@ mod tests {
             "statusKey": "ollama-usage",
             "statusText": null
         })));
-        assert_eq!(state.status_line(), Some("TPS: 12".to_string()));
+        assert_eq!(state.status_line(), Some("Nono: Off TPS: 12".to_string()));
+    }
+
+    #[test]
+    fn the_nono_extension_status_reads_as_nono_on_or_off() {
+        let mut state = AppState::new(Settings::default(), PathBuf::from("/nonexistent/sessions"));
+
+        // The extension reports only inside a sandbox, as \"nono sandbox\";
+        // painting shows the normalised label instead of that wording.
+        state.handle_rpc(RpcMessage::Record(json!({
+            "type": "extension_ui_request",
+            "method": "setStatus",
+            "statusKey": "nono",
+            "statusText": "nono sandbox"
+        })));
+        assert_eq!(state.status_line(), Some("Nono: On".to_string()));
+
+        // Clearing the key (a chat no longer reporting it) falls back to Off.
+        state.handle_rpc(RpcMessage::Record(json!({
+            "type": "extension_ui_request",
+            "method": "setStatus",
+            "statusKey": "nono",
+            "statusText": null
+        })));
+        assert_eq!(state.status_line(), Some("Nono: Off".to_string()));
     }
 
     #[test]
@@ -5538,7 +5598,7 @@ mod tests {
         report(&mut state, "ollama-usage", "Usage 🦙 Monthly 10% 20d");
         assert_eq!(
             state.status_line(),
-            Some("Usage 🦙 Monthly 10% 20d".to_string())
+            Some("Nono: Off Usage 🦙 Monthly 10% 20d".to_string())
         );
 
         // Binding the chat to Command Code clears the pi line, and the pi
@@ -5550,9 +5610,10 @@ mod tests {
         report(&mut state, "opencode-go", "[OC] 5h 42%");
         assert_eq!(state.status_line(), None);
 
-        // Back on pi the slice was dropped, not stored for later.
+        // Back on pi the slice was dropped, not stored for later: only the
+        // sandbox state remains.
         state.backend = Backend::Pi;
-        assert_eq!(state.status_line(), None);
+        assert_eq!(state.status_line(), Some("Nono: Off".to_string()));
 
         // A new chat pointed at a Command Code model is pending that backend
         // until its first prompt binds it — the slice stays out there too.
@@ -5566,7 +5627,7 @@ mod tests {
         });
         assert_eq!(
             state.status_line(),
-            None,
+            Some("Nono: Off".to_string()),
             "the pending-era report was dropped"
         );
 
@@ -5574,14 +5635,14 @@ mod tests {
         report(&mut state, "ollama-usage", "Usage 🦙 Monthly 10% 20d");
         assert_eq!(
             state.status_line(),
-            Some("Usage 🦙 Monthly 10% 20d".to_string())
+            Some("Nono: Off Usage 🦙 Monthly 10% 20d".to_string())
         );
 
         // Switching folders starts no chat, so nothing may carry over.
         state
             .enter_project(Path::new("/tmp"), false)
             .expect("enter project");
-        assert_eq!(state.status_line(), None);
+        assert_eq!(state.status_line(), Some("Nono: Off".to_string()));
         assert!(state.extension_statuses.is_empty());
     }
 

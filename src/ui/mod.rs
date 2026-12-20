@@ -223,6 +223,7 @@ pub struct AppView {
     cap_chooser_open: bool,
     pi_version: Option<Option<String>>,
     cmd_version: Option<Option<String>>,
+    nono_version: Option<Option<String>>,
     /// The Extensions settings page's list, from `pi list`: None until
     /// first loaded (the page loads lazily, like the version probes).
     pub(super) extensions: Option<Vec<crate::packages::InstalledPackage>>,
@@ -234,6 +235,10 @@ pub struct AppView {
     /// The pi override field, an entity so it edits like every other field.
     pub(super) pi_executable: Entity<TextInput>,
     _pi_executable: Subscription,
+    /// The nono profile field: blank is no sandbox, a profile name wraps
+    /// pi chats (see `storage::normalize_nono_profile` for what counts).
+    pub(super) nono_profile: Entity<TextInput>,
+    _nono_profile: Subscription,
     /// Expansion, copy feedback and text selection for the transcript.
     pub(super) transcript_state: Entity<gpui_kit::transcript_view::TranscriptState>,
     /// Focus target for a text drag in the transcript, so ⌘C copies the
@@ -319,6 +324,26 @@ impl AppView {
             if view.state.settings.pi_executable != value {
                 discovery::set_pi_override(value.as_deref().map(PathBuf::from));
                 view.state.settings.pi_executable = value;
+                view.state.save_settings();
+            }
+        });
+        // The nono profile field rides the same live-override path: every
+        // edit is normalized to one argv token, applied to discovery, and
+        // saved — the next chat spawn picks it up without a relaunch.
+        let nono_profile = cx.new(|cx| {
+            let mut input = TextInput::single_line("nolabs-ai/pi (blank = off)", cx);
+            input.set_text(settings.nono_profile.clone().unwrap_or_default(), cx);
+            input
+        });
+        let nono_profile_subscription = cx.observe(&nono_profile, |view, _, cx| {
+            let text = view.nono_profile.read(cx).text().to_string();
+            let value = crate::storage::normalize_nono_profile(&text);
+            if view.state.settings.nono_profile != value {
+                discovery::set_nono_profile(value.clone());
+                if value.is_some() {
+                    discovery::prewarm_nono();
+                }
+                view.state.settings.nono_profile = value;
                 view.state.save_settings();
             }
         });
@@ -496,6 +521,7 @@ impl AppView {
             cap_chooser_open: false,
             pi_version: None,
             cmd_version: None,
+            nono_version: None,
             extensions: None,
             extensions_loading: false,
             extensions_error: None,
@@ -503,6 +529,8 @@ impl AppView {
             extensions_scroll: ScrollHandle::new(),
             pi_executable,
             _pi_executable: pi_executable_subscription,
+            nono_profile,
+            _nono_profile: nono_profile_subscription,
             transcript_state,
             transcript_focus,
             window_handle: window.window_handle(),

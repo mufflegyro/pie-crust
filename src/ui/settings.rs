@@ -135,6 +135,21 @@ impl AppView {
             })
             .detach();
         }
+        if self.nono_version.is_none() {
+            cx.spawn(async move |this, cx| {
+                let version = cx
+                    .background_executor()
+                    .spawn(async move {
+                        discovery::find_nono().and_then(|path| discovery::version_of(&path))
+                    })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.nono_version = Some(version);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     /// The whole modal as a backdrop with one panel over the content card:
@@ -691,6 +706,57 @@ impl AppView {
                     .items_center()
                     .gap(px(10.))
                     .text_size(px(12.))
+                    .child(label_column(theme, "Sandbox pi (nono)"))
+                    .child(div().flex_1())
+                    .child(switch(
+                        cx,
+                        theme,
+                        "settings-nono-switch",
+                        self.state.settings.nono_profile.is_some(),
+                        |view: &mut AppView, _: &ClickEvent, _window, cx| {
+                            view.toggle_nono_profile(cx);
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_size(px(12.))
+                    .child(label_column(theme, "nono profile"))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w(px(0.))
+                            .flex_1()
+                            .rounded(px(7.))
+                            .bg(theme.sidebar)
+                            .border_1()
+                            .border_color(theme.border)
+                            .px(px(8.))
+                            .py(px(5.))
+                            .child(self.nono_profile.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.text_placeholder)
+                    .child(
+                        "Runs pi chats through \"nono run --profile <profile> --allow-cwd\"; \
+                         nono's banner and summary are collected in diagnostics, keeping the                         transcript clean (Settings \u{2192} Diagnostics shows the active profile). Blank (or the \
+                         switch off) is no sandbox; a profile with no nono binary refuses \
+                         to start pi. pi --version and package commands stay unsandboxed, \
+                         as do Command Code turns.",
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_size(px(12.))
                     .child(label_column(theme, "Login shell PATH"))
                     .child(
                         div()
@@ -1017,6 +1083,12 @@ impl AppView {
                 theme,
                 "Command Code",
                 probe_text(&self.cmd_version),
+            ))
+            .child(value_row(theme, "nono", probe_text(&self.nono_version)))
+            .child(value_row(
+                theme,
+                "nono profile",
+                discovery::nono_profile().unwrap_or_else(|| "off (no sandbox)".to_string()),
             ));
         let storage = section(theme, "STORAGE").child(path_row(
             cx,
@@ -1082,6 +1154,27 @@ impl AppView {
     /// The Command Code ZDR switch: sets `CMD_ZDR=1` on every `cmd` turn
     /// from here on. Zero data retention is Command Code's own mechanism;
     /// pi's requests are untouched.
+    /// The nono sandbox switch: on seeds the stock Pi profile name, off
+    /// clears it. The profile field beside it stays editable either way;
+    /// clearing the field is the same as switching off.
+    pub(super) fn toggle_nono_profile(&mut self, cx: &mut Context<Self>) {
+        if self.state.settings.nono_profile.is_some() {
+            self.state.settings.nono_profile = None;
+            discovery::set_nono_profile(None);
+            self.nono_profile
+                .update(cx, |input, cx| input.set_text("", cx));
+        } else {
+            let profile = "nolabs-ai/pi".to_string();
+            self.state.settings.nono_profile = Some(profile.clone());
+            discovery::set_nono_profile(Some(profile.clone()));
+            discovery::prewarm_nono();
+            self.nono_profile
+                .update(cx, |input, cx| input.set_text(profile, cx));
+        }
+        self.state.save_settings();
+        cx.notify();
+    }
+
     pub(super) fn toggle_command_code_zdr(
         &mut self,
         _: &ClickEvent,
